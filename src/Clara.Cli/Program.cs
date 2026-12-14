@@ -9,11 +9,14 @@ using Clara.Core.Humanizer;
 using Clara.Core.Matchmaking;
 using Clara.Core.Primitives;
 using Clara.Core.Scheduling;
+using Clara.Core.Updating;
 using Clara.Core.Vision;
 using OpenCvSharp;
 using Spectre.Console;
 using Spectre.Console.Cli;
 using Spectre.Console.Rendering;
+
+InPlaceReleaseInstaller.CleanupStaleBackupFiles(InPlaceReleaseInstaller.ResolveClaraDirectory());
 
 if (args.Length == 1 && (args[0] == "--version" || args[0] == "-v"))
 {
@@ -53,11 +56,122 @@ app.Configure(cfg =>
     cfg.AddCommand<SimulateCommand>("simulate")
         .WithDescription("Run an offline dry-run of the state machine, wall dump, and loot filter.");
 
+    cfg.AddCommand<UpdateCommand>("update")
+        .WithDescription("Check GitHub Releases and install newer CLARA versions in place.");
+
     cfg.AddCommand<VersionCommand>("version")
         .WithDescription("Display CLARA logo banner, acronym expansion, and active build version.");
 });
 
 return await app.RunAsync(args);
+
+internal static class UpdateWorkflow
+{
+    public static async Task<bool> CheckPromptAndInstallAsync(
+        BotConfig config,
+        bool explicitCommand,
+        bool checkOnly,
+        bool autoConfirmYes,
+        IReadOnlyList<string>? relaunchArgsOnInstall,
+        CancellationToken cancellationToken = default)
+    {
+        using var checkHttp = GitHubReleaseUpdater.CreateDefaultClient(
+            TimeSpan.FromSeconds(Math.Max(2, config.AutoUpdate.CheckTimeoutSeconds)));
+        var updater = new GitHubReleaseUpdater(checkHttp);
+        var check = await updater.CheckLatestAsync(config.AutoUpdate.Repository, ClaraBrandInfo.SemVer, cancellationToken);
+
+        if (!check.IsUpdateAvailable || check.Release is not { } release)
+        {
+            if (explicitCommand)
+            {
+                AnsiConsole.MarkupLine("[green]{0}[/]", Markup.Escape(check.StatusMessage));
+            }
+
+            return false;
+        }
+
+        var installDir = InPlaceReleaseInstaller.ResolveClaraDirectory();
+        var sizeMb = release.AssetSizeBytes > 0 ? $"{release.AssetSizeBytes / 1024.0 / 1024.0:F1} MB" : "unknown size";
+
+        var panelBody = new Rows(
+            new Markup($"[bold gold1]New version available:[/] [grey]v{check.CurrentVersion}[/] -> [bold green]v{release.Version}[/]"),
+            new Markup($"[grey]Package           :[/] {Markup.Escape(release.AssetName)} ({sizeMb})"),
+            new Markup($"[grey]Install directory :[/] [yellow]{Markup.Escape(installDir)}[/]"),
+            new Markup($"[grey]Release page      :[/] {Markup.Escape(release.ReleasePageUrl)}"));
+
+        AnsiConsole.Write(
+            new Panel(panelBody)
+                .Header("[bold gold1] CLARA Update Notification [/]")
+                .Border(BoxBorder.Rounded)
+                .BorderColor(Color.Gold1));
+
+        if (checkOnly)
+        {
+            return false;
+        }
+
+        bool confirmed;
+        if (autoConfirmYes)
+        {
+            confirmed = true;
+        }
+        else if (Console.IsInputRedirected)
+        {
+            AnsiConsole.MarkupLine(
+                "[yellow]Non-interactive terminal detected; skipping confirmation prompt. Run 'clara update --yes' to update unattended.[/]");
+            return false;
+        }
+        else
+        {
+            confirmed = AnsiConsole.Confirm(
+                $"Download and install CLARA v{release.Version} in [yellow]{Markup.Escape(installDir)}[/] now?",
+                defaultValue: true);
+        }
+
+        if (!confirmed)
+        {
+            AnsiConsole.MarkupLine("[grey]Update skipped by user.[/]");
+            return false;
+        }
+
+        var activeExe = !string.IsNullOrWhiteSpace(Environment.ProcessPath)
+            ? Path.GetFileName(Environment.ProcessPath)
+            : "clara.exe";
+
+        using var downloadHttp = GitHubReleaseUpdater.CreateDefaultClient(TimeSpan.FromMinutes(5));
+        var installer = new InPlaceReleaseInstaller(downloadHttp);
+        UpdateInstallReport report = default;
+
+        await AnsiConsole.Progress()
+            .AutoClear(false)
+            .StartAsync(async ctx =>
+            {
+                var task = ctx.AddTask($"[gold1]Downloading {Markup.Escape(release.AssetName)}[/]", maxValue: 100);
+                var progress = new Progress<double>(p => task.Value = Math.Clamp(p * 100.0, 0.0, 100.0));
+                report = await installer.DownloadAndInstallAsync(release, installDir, activeExe, progress, cancellationToken);
+                task.Value = 100;
+            });
+
+        AnsiConsole.MarkupLine(
+            "[green]Installed CLARA v{0}[/] in [yellow]{1}[/] ({2} files updated; user config and calibrated templates preserved).",
+            release.Version,
+            Markup.Escape(report.InstallDirectory),
+            report.FilesUpdated);
+
+        if (relaunchArgsOnInstall is not null)
+        {
+            var forwarded = relaunchArgsOnInstall.Concat(["--skip-update-check"]).ToList();
+            AnsiConsole.MarkupLine("[green]Relaunching updated CLARA v{0}...[/]", release.Version);
+            InPlaceReleaseInstaller.ScheduleDeferredSwapAndRelaunch(
+                report.InstallDirectory,
+                activeExe,
+                forwarded,
+                report.DeferredExecutableSwapPending);
+        }
+
+        return true;
+    }
+}
 
 internal static class ClaraBanner
 {
@@ -162,12 +276,46 @@ public class BaseConfigSettings : CommandSettings
     public string ConfigPath { get; init; } = "config/appsettings.json";
 }
 
+public sealed class UpdateSettings : BaseConfigSettings
+{
+    [CommandOption("--check-only")]
+    [Description("Only check GitHub Releases and print availability without installing.")]
+    [DefaultValue(false)]
+    public bool CheckOnly { get; init; }
+
+    [CommandOption("-y|--yes")]
+    [Description("Confirm installation automatically without an interactive prompt.")]
+    [DefaultValue(false)]
+    public bool AutoYes { get; init; }
+}
+
+public sealed class UpdateCommand : AsyncCommand<UpdateSettings>
+{
+    public override async Task<int> ExecuteAsync(CommandContext context, UpdateSettings settings)
+    {
+        ClaraBanner.Render(AnsiConsole.Console);
+        var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
+        await UpdateWorkflow.CheckPromptAndInstallAsync(
+            config,
+            explicitCommand: true,
+            checkOnly: settings.CheckOnly,
+            autoConfirmYes: settings.AutoYes,
+            relaunchArgsOnInstall: null);
+        return 0;
+    }
+}
+
 public sealed class RunSettings : BaseConfigSettings
 {
     [CommandOption("--max-steps <COUNT>")]
     [Description("Optional step cap (0 runs until stopped with F10 or Ctrl+C).")]
     [DefaultValue(0)]
     public int MaxSteps { get; init; }
+
+    [CommandOption("--skip-update-check")]
+    [Description("Skip startup GitHub Release check (used automatically after self-update relaunch).")]
+    [DefaultValue(false)]
+    public bool SkipUpdateCheck { get; init; }
 }
 
 public sealed class RunCommand : AsyncCommand<RunSettings>
@@ -177,6 +325,29 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         ClaraBanner.Render(AnsiConsole.Console);
 
         var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
+
+        if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck)
+        {
+            var forwardArgs = new List<string> { "run", "--config", settings.ConfigPath };
+            if (settings.MaxSteps > 0)
+            {
+                forwardArgs.Add("--max-steps");
+                forwardArgs.Add(settings.MaxSteps.ToString());
+            }
+
+            var updatedAndRelaunched = await UpdateWorkflow.CheckPromptAndInstallAsync(
+                config,
+                explicitCommand: false,
+                checkOnly: false,
+                autoConfirmYes: false,
+                relaunchArgsOnInstall: forwardArgs);
+
+            if (updatedAndRelaunched)
+            {
+                return 0;
+            }
+        }
+
         using var detector = new ScreenDetector(config.TemplatesDirectory, config.TemplateMatchThreshold);
 
         var missing = detector.GetMissingTemplates();

@@ -32,6 +32,7 @@ public sealed record BotConfig
     public EconomyConfig Economy { get; init; } = new();
     public CombatConfig Combat { get; init; } = new();
     public SessionConfig Session { get; init; } = new();
+    public AutoUpdateConfig AutoUpdate { get; init; } = new();
     public RoiLayoutConfig Rois { get; init; } = new();
 
     public void Validate()
@@ -69,6 +70,20 @@ public sealed record BotConfig
         if (Economy.WallDumpElixirThreshold <= Economy.MinimumReserveElixir)
         {
             throw new ArgumentException("Economy.WallDumpElixirThreshold must exceed MinimumReserveElixir.");
+        }
+
+        if (AutoUpdate.Enabled)
+        {
+            var parts = AutoUpdate.Repository.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length != 2)
+            {
+                throw new ArgumentException("AutoUpdate.Repository must follow 'owner/repo' format.");
+            }
+
+            if (AutoUpdate.CheckTimeoutSeconds <= 0)
+            {
+                throw new ArgumentException("AutoUpdate.CheckTimeoutSeconds must be positive.");
+            }
         }
     }
 }
@@ -115,6 +130,13 @@ public sealed record SessionConfig
     public int MaxActiveMinutes { get; init; } = 68;
     public int MinBreakMinutes { get; init; } = 15;
     public int MaxBreakMinutes { get; init; } = 28;
+}
+
+public sealed record AutoUpdateConfig
+{
+    public bool Enabled { get; init; } = true;
+    public string Repository { get; init; } = "GedeOke/CLARA";
+    public int CheckTimeoutSeconds { get; init; } = 5;
 }
 
 // Regions of interest normalized to a 1280x720 Clash of Clans viewport.

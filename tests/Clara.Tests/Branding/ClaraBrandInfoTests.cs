@@ -10,8 +10,9 @@ public sealed class ClaraBrandInfoTests
         Assert.Equal("CLARA", ClaraBrandInfo.Acronym);
         Assert.Equal("Clash Loot & Automated Resource Assistant", ClaraBrandInfo.Expansion);
         Assert.Equal("clara", ClaraBrandInfo.CliCommand);
+        var expectedVersion = File.ReadAllText(Path.Combine(FindRepoRoot(), "VERSION")).Trim();
         Assert.Matches(@"^\d+\.\d+\.\d+$", ClaraBrandInfo.SemVer);
-        Assert.Equal("1.0.0", ClaraBrandInfo.SemVer);
+        Assert.Equal(expectedVersion, ClaraBrandInfo.SemVer);
     }
 
     [Fact]

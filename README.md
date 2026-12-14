@@ -6,7 +6,7 @@
   <p>Windows CLI automation for Clash of Clans resource farming, wall dumping, and builder management on Google Play Games PC.</p>
 
   <p>
-    <a href="https://github.com/GedeOke/CLARA/releases"><img src="https://img.shields.io/badge/release-v1.0.0-F5B82E?style=flat-square" alt="Release v1.0.0" /></a>
+    <a href="https://github.com/GedeOke/CLARA/releases"><img src="https://img.shields.io/github/v/release/GedeOke/CLARA?color=F5B82E&label=release&style=flat-square" alt="Latest GitHub Release" /></a>
     <img src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square" alt=".NET 10.0" />
     <img src="https://img.shields.io/badge/OpenCV-OpenCvSharp4-D946EF?style=flat-square" alt="OpenCvSharp4" />
     <img src="https://img.shields.io/badge/platform-Windows%20x64%20(GPG%20PC)-1E293B?style=flat-square" alt="Windows x64 Google Play Games PC" />
@@ -56,7 +56,7 @@ stateDiagram-v2
 
 ### Option 1: Standalone Windows Release
 
-1. Download `CLARA-v1.0.0-win-x64.zip` from the [Releases](https://github.com/GedeOke/CLARA/releases) page (or from your local `releases/` folder) and extract it.
+1. Download the latest `CLARA-v*-win-x64.zip` archive from the [Releases](https://github.com/GedeOke/CLARA/releases) page (or from your local `releases/` folder) and extract it.
 2. Preview the terminal logo banner, version metadata, and offline state-machine simulation without opening the game:
 
    ```powershell
@@ -119,7 +119,8 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | Command | Purpose |
 | :--- | :--- |
 | `clara version` (or `--version`) | Render the TrueColor CLARA emblem, acronym expansion, and active SemVer build in the terminal. |
-| `clara run [-c <path>] [--max-steps <n>]` | Attach to Google Play Games PC, arm the `F10` kill-switch, and run the live telemetry farming loop. |
+| `clara update [--check-only] [-y]` | Check GitHub Releases for a newer version, prompt for confirmation, and install in place inside CLARA's directory while preserving user config and calibrated templates. |
+| `clara run [-c <path>] [--max-steps <n>]` | Check for updates, attach to Google Play Games PC, arm the `F10` kill-switch, and run the live telemetry farming loop. |
 | `clara capture [-o <path>]` | Capture the Clash of Clans client area normalized to `1280x720`. |
 | `clara calibrate check` | Display calibration status for all required and optional template PNGs. |
 | `clara calibrate crop -i <png> -n <name> -x <px> -y <px> --width <px> --height <px>` | Slice a template directly from a `1280x720` capture into `assets/templates/`. |
@@ -141,6 +142,8 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `combat.earlyEndBattleIdleSeconds` | `10` | Seconds of unchanged enemy loot before CLARA surrenders early to maximize loot per hour. |
 | `session.minActiveMinutes` / `maxActiveMinutes` | `42` / `68` | Randomized active farming window duration before entering a cooldown break. |
 | `session.minBreakMinutes` / `maxBreakMinutes` | `15` / `28` | Randomized break window duration between active farming sessions. |
+| `autoUpdate.enabled` | `true` | Checks GitHub Releases at `clara run` startup and displays an interactive install prompt when a newer version exists. |
+| `autoUpdate.repository` | `"GedeOke/CLARA"` | Target `owner/repo` queried against the GitHub Releases REST API. |
 
 ## Versioning and Release Workflow
 
