@@ -404,13 +404,13 @@ public sealed class Win32GpgDriver : IDeviceDriver
         Win32Native.SetCursorPos(center.X, center.Y);
         await Task.Delay(30, cancellationToken);
 
-        for (var i = 0; i < 6; i++)
+        for (var i = 0; i < 10; i++)
         {
             SendMouseFlags(Win32Native.MouseEventFWheel, wheelDelta: -120);
-            await Task.Delay(_humanizer.NextDelayMs(35, 65), cancellationToken);
+            await Task.Delay(_humanizer.NextDelayMs(30, 55), cancellationToken);
         }
 
-        ClaraLog.Debug("Win32GpgDriver", "ZoomOut", ("screenX", center.X), ("screenY", center.Y), ("ticks", 6));
+        ClaraLog.Debug("Win32GpgDriver", "ZoomOut", ("screenX", center.X), ("screenY", center.Y), ("ticks", 10));
     }
 
     public async Task SendEscapeAsync(CancellationToken cancellationToken = default)

@@ -32,9 +32,9 @@ public sealed class CocDigitReader : IDisposable
             ("customOverrides", customLoaded));
     }
 
-    public long ReadNumber(Mat bgrRoi)
+    public long ReadNumber(Mat bgrRoi, bool allowTintedLoot = false)
     {
-        var text = ReadTokens(bgrRoi, allowSlash: false, out var boxCount);
+        var text = ReadTokens(bgrRoi, allowSlash: false, allowTintedLoot, out var boxCount);
         if (text.Length == 0)
         {
             ClaraLog.Debug("CocDigitReader", "ReadNumberEmpty", ("boxes", boxCount), ("roi", $"{bgrRoi.Cols}x{bgrRoi.Rows}"));
@@ -48,7 +48,7 @@ public sealed class CocDigitReader : IDisposable
 
     public BuilderCounterReading? ReadBuilderCounter(Mat bgrRoi)
     {
-        var text = ReadTokens(bgrRoi, allowSlash: true, out var boxCount);
+        var text = ReadTokens(bgrRoi, allowSlash: true, allowTintedLoot: false, out var boxCount);
         var slashIndex = text.IndexOf('/');
         if (slashIndex <= 0 || slashIndex >= text.Length - 1)
         {
@@ -128,7 +128,7 @@ public sealed class CocDigitReader : IDisposable
         _disposed = true;
     }
 
-    private string ReadTokens(Mat bgrRoi, bool allowSlash, out int segmentedBoxes)
+    private string ReadTokens(Mat bgrRoi, bool allowSlash, bool allowTintedLoot, out int segmentedBoxes)
     {
         segmentedBoxes = 0;
         if (bgrRoi.Empty())
@@ -136,7 +136,7 @@ public sealed class CocDigitReader : IDisposable
             return string.Empty;
         }
 
-        using var whiteMask = ExtractWhiteGlyphMask(bgrRoi);
+        using var whiteMask = ExtractWhiteGlyphMask(bgrRoi, allowTintedLoot);
         var boxes = SegmentGlyphBoxes(whiteMask);
         segmentedBoxes = boxes.Count;
         if (boxes.Count == 0)
@@ -198,7 +198,7 @@ public sealed class CocDigitReader : IDisposable
         return (double)Cv2.CountNonZero(intersection) / unionPixels;
     }
 
-    private static Mat ExtractWhiteGlyphMask(Mat bgrOrGray)
+    private static Mat ExtractWhiteGlyphMask(Mat bgrOrGray, bool allowTintedLoot = false)
     {
         var mask = new Mat();
         if (bgrOrGray.Channels() == 1)
@@ -207,10 +207,11 @@ public sealed class CocDigitReader : IDisposable
             return mask;
         }
 
-        // Clash of Clans HUD counters use pure white fills (low saturation) inside black strokes, rejecting glossy storage highlights.
+        // Village HUD bars use pure white fills (S<=38), while enemy loot Gold/Elixir digits are bright pale yellow/pink (S<=135).
         using var hsv = new Mat();
         Cv2.CvtColor(bgrOrGray, hsv, ColorConversionCodes.BGR2HSV);
-        Cv2.InRange(hsv, new Scalar(0, 0, 215), new Scalar(180, 38, 255), mask);
+        var maxSat = allowTintedLoot ? 135 : 38;
+        Cv2.InRange(hsv, new Scalar(0, 0, 215), new Scalar(180, maxSat, 255), mask);
         return mask;
     }
 

@@ -10,6 +10,7 @@ public enum GameScreen
     DisconnectPopup,
     MaintenancePopup,
     UnderAttackPopup,
+    PickRewardPopup,
     BattleEndSummary,
     EnemyBaseScout,
     ActiveCombat,
@@ -25,9 +26,11 @@ public static class ScreenTemplateNames
     public const string DisconnectPopup = "disconnect_popup.png";
     public const string MaintenancePopup = "maintenance_popup.png";
     public const string UnderAttackPopup = "under_attack_popup.png";
+    public const string PickRewardBanner = "pick_reward_banner.png";
     public const string ReturnHomeButton = "return_home_btn.png";
     public const string NextBaseButton = "next_base_btn.png";
     public const string EndBattleButton = "end_battle_btn.png";
+    public const string SurrenderButton = "surrender_btn.png";
     public const string BuilderMenuHeader = "builder_menu_header.png";
     public const string WallUpgradeRow = "wall_upgrade_row.png";
     public const string UpgradeGoldButton = "upgrade_gold_btn.png";
@@ -136,14 +139,15 @@ public sealed class ScreenDetector : IDisposable
         Mat frame,
         string templateName,
         int maxResults = 12,
-        Rect2D? searchRoi = null)
+        Rect2D? searchRoi = null,
+        double? thresholdOverride = null)
     {
         if (!_templates.TryGetValue(templateName, out var template))
         {
             return [];
         }
 
-        return TemplateMatcher.FindAll(frame, template, _threshold, maxResults, searchRoi);
+        return TemplateMatcher.FindAll(frame, template, thresholdOverride ?? _threshold, maxResults, searchRoi);
     }
 
     public ScreenDetectionResult Detect(Mat frame)
@@ -158,8 +162,10 @@ public sealed class ScreenDetector : IDisposable
             (ScreenTemplateNames.DisconnectPopup, GameScreen.DisconnectPopup),
             (ScreenTemplateNames.MaintenancePopup, GameScreen.MaintenancePopup),
             (ScreenTemplateNames.UnderAttackPopup, GameScreen.UnderAttackPopup),
+            (ScreenTemplateNames.PickRewardBanner, GameScreen.PickRewardPopup),
             (ScreenTemplateNames.ReturnHomeButton, GameScreen.BattleEndSummary),
             (ScreenTemplateNames.NextBaseButton, GameScreen.EnemyBaseScout),
+            (ScreenTemplateNames.SurrenderButton, GameScreen.ActiveCombat),
             (ScreenTemplateNames.EndBattleButton, GameScreen.ActiveCombat),
             (ScreenTemplateNames.BuilderMenuHeader, GameScreen.BuilderSuggestionMenu),
             (ScreenTemplateNames.ArmyAttackButton, GameScreen.ArmyConfirmMenu),
@@ -181,6 +187,22 @@ public sealed class ScreenDetector : IDisposable
             var match = TemplateMatcher.FindBest(frame, template, _threshold);
             if (match.Found)
             {
+                // Reject false EndBattle matches during white cloud transitions before NextBase fades in.
+                if (screen == GameScreen.ActiveCombat && templateName == ScreenTemplateNames.EndBattleButton)
+                {
+                    var mean = Cv2.Mean(frame);
+                    var bgrSum = mean.Val0 + mean.Val1 + mean.Val2;
+                    if (bgrSum > 560.0)
+                    {
+                        ClaraLog.Debug(
+                            "ScreenDetector",
+                            "SuppressedCloudEndBattle",
+                            ("conf", match.Confidence),
+                            ("meanBgrSum", bgrSum));
+                        continue;
+                    }
+                }
+
                 ClaraLog.Debug(
                     "ScreenDetector",
                     "Detected",

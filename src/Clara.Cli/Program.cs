@@ -780,6 +780,8 @@ public sealed class CalibrateCheckCommand : Command<BaseConfigSettings>
 
         string[] optional =
         [
+            ScreenTemplateNames.SurrenderButton,
+            ScreenTemplateNames.PickRewardBanner,
             ScreenTemplateNames.DisconnectPopup,
             ScreenTemplateNames.MaintenancePopup,
             ScreenTemplateNames.UnderAttackPopup,
@@ -1014,8 +1016,8 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
             builders?.TotalBuilders ?? 5);
 
         var enemy = new EnemyLoot(
-            reader.ReadNumber(eGoldMat),
-            reader.ReadNumber(eElixirMat),
+            reader.ReadNumber(eGoldMat, allowTintedLoot: true),
+            reader.ReadNumber(eElixirMat, allowTintedLoot: true),
             reader.ReadNumber(eDarkMat));
 
         var econDecision = EconomyPlanner.Decide(village, config.Economy);
@@ -1106,7 +1108,8 @@ public sealed class SimulateCommand : AsyncCommand<SimulateSettings>
 
             using var simDriver = new SimulatedDeviceDriver(tempTemplates, simConfig.Rois);
             using var detector = new ScreenDetector(tempTemplates, simConfig.TemplateMatchThreshold);
-            using var digitReader = new CocDigitReader(simConfig.DigitsDirectory);
+            // Simulator renders synthetic OpenCV Hershey digits, so use the built-in glyph bank rather than CoC font overrides.
+            using var digitReader = new CocDigitReader();
             var engine = new AutoFarmEngine(
                 simConfig,
                 simDriver,
