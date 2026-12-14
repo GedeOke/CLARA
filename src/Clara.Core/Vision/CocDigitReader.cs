@@ -12,7 +12,7 @@ public sealed class CocDigitReader : IDisposable
     private const int GlyphHeight = 28;
 
     private readonly Dictionary<char, Mat> _glyphTemplates = new();
-    private readonly Dictionary<char, Mat> _hudVariants = new();
+    private readonly Dictionary<char, List<Mat>> _hudVariants = new();
     private readonly Dictionary<char, List<Mat>> _enemyVariants = new();
     private bool _disposed;
 
@@ -175,10 +175,9 @@ public sealed class CocDigitReader : IDisposable
         }
 
         _glyphTemplates.Clear();
-        foreach (var variant in _hudVariants.Values) variant.Dispose();
-        _hudVariants.Clear();
-        foreach (var variants in _enemyVariants.Values)
+        foreach (var variants in _hudVariants.Values.Concat(_enemyVariants.Values))
             foreach (var glyph in variants) glyph.Dispose();
+        _hudVariants.Clear();
         _enemyVariants.Clear();
         _disposed = true;
     }
@@ -240,14 +239,11 @@ public sealed class CocDigitReader : IDisposable
     private double Score(Mat glyph, char symbol, Mat template, bool enemy = false)
     {
         var score = ComputeBinaryIoU(glyph, template);
-        if (enemy && _enemyVariants.TryGetValue(symbol, out var variants))
-        {
+        var samples = enemy ? _enemyVariants : _hudVariants;
+        if (samples.TryGetValue(symbol, out var variants))
             foreach (var candidate in variants)
                 score = Math.Max(score, ComputeBinaryIoU(glyph, candidate));
-            return score;
-        }
-        return _hudVariants.TryGetValue(symbol, out var variant)
-            ? Math.Max(score, ComputeBinaryIoU(glyph, variant)) : score;
+        return score;
     }
 
     private static double ComputeBinaryIoU(Mat a, Mat b)
@@ -389,34 +385,27 @@ public sealed class CocDigitReader : IDisposable
         }
     }
 
+    private static void LoadVariants(string path, char digit, Dictionary<char, List<Mat>> samples)
+    {
+        if (!File.Exists(path)) return;
+        using var strip = Cv2.ImRead(path, ImreadModes.Grayscale);
+        if (strip.Height != GlyphHeight || strip.Width % GlyphWidth != 0) return;
+
+        var variants = new List<Mat>();
+        for (var x = 0; x < strip.Width; x += GlyphWidth)
+            variants.Add(new Mat(strip, new Rect(x, 0, GlyphWidth, GlyphHeight)));
+        samples[digit] = variants;
+    }
+
     private int LoadCustomGlyphOverrides(string digitsDirectory)
     {
         var loadedCount = 0;
         for (var digit = 0; digit <= 9; digit++)
         {
-            var stripPath = Path.Combine(digitsDirectory, "enemy", $"{digit}.png");
-            if (File.Exists(stripPath))
-            {
-                using var strip = Cv2.ImRead(stripPath, ImreadModes.Grayscale);
-                if (strip.Height == GlyphHeight && strip.Width % GlyphWidth == 0)
-                {
-                    var variants = new List<Mat>();
-                    for (var x = 0; x < strip.Width; x += GlyphWidth)
-                        variants.Add(new Mat(strip, new Rect(x, 0, GlyphWidth, GlyphHeight)));
-                    _enemyVariants[(char)('0' + digit)] = variants;
-                }
-            }
-            // ExportSegmentedGlyphs already normalized these binary masks.
-            var path = Path.Combine(digitsDirectory, $"{digit}.hud.png");
-            if (File.Exists(path))
-            {
-                var variant = Cv2.ImRead(path, ImreadModes.Grayscale);
-                if (variant.Width == GlyphWidth && variant.Height == GlyphHeight)
-                    _hudVariants.Add((char)('0' + digit), variant);
-                else
-                    variant.Dispose();
-            }
-            if (TryOverrideGlyph((char)('0' + digit), Path.Combine(digitsDirectory, $"{digit}.png")))
+            var symbol = (char)('0' + digit);
+            LoadVariants(Path.Combine(digitsDirectory, "enemy", $"{digit}.png"), symbol, _enemyVariants);
+            LoadVariants(Path.Combine(digitsDirectory, $"{digit}.hud.png"), symbol, _hudVariants);
+            if (TryOverrideGlyph(symbol, Path.Combine(digitsDirectory, $"{digit}.png")))
             {
                 loadedCount++;
             }

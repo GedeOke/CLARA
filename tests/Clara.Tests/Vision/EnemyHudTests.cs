@@ -12,6 +12,10 @@ public class EnemyHudTests
     [InlineData("elixir", 825653, true)]
     [InlineData("dark", 10600, false)]
     [InlineData("dark-alt", 4893, false)]
+    [InlineData("gold-chain", 294931, true)]
+    [InlineData("dark-chain", 5892, false)]
+    [InlineData("gold-six", 266074, true)]
+    [InlineData("gold-two", 1147268, true)]
     // Separate live opponent, excluded from calibration.
     [InlineData("gold-live", 584044, true)]
     [InlineData("elixir-live", 484231, true)]

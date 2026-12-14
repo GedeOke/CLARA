@@ -477,6 +477,39 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(0, engine.Stats.BasesSkipped);
     }
 
+    [Theory]
+    [InlineData(true, false, "850 000", EngineStepOutcome.OpeningAttackMenu)]
+    [InlineData(true, true, "850 000", EngineStepOutcome.UnknownScreenWaiting)]
+    [InlineData(false, false, "850 000", EngineStepOutcome.DeployedArmy)]
+    [InlineData(false, false, "100 000", EngineStepOutcome.AbortedMatchmaking)]
+    public async Task PartialCountersRequireEnoughEvidenceAfterRetries(
+        bool home, bool upgrades, string elixir, EngineStepOutcome expected)
+    {
+        var config = CreateTestConfig() with
+        {
+            Economy = new EconomyConfig { EnableWallDump = false, EnableAutoBuildingUpgrade = upgrades }
+        };
+        var driver = new ScriptedFakeDriver();
+        for (int i = 0; i < 3; i++)
+        {
+            var frame = home ? BuildHomeFrame("900 000", elixir, "400", "1/5")
+                             : BuildEnemyScoutFrame("900 000", elixir, "400");
+            var roi = home ? config.Rois.VillageGold : config.Rois.EnemyDarkElixir;
+            Cv2.Rectangle(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height), Scalar.Black, -1);
+            driver.EnqueueFrame(frame);
+        }
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        for (int i = 0; i < 2; i++)
+            Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, (await engine.RunStepAsync()).Outcome);
+        Assert.Empty(driver.Taps);
+        Assert.Equal(expected, (await engine.RunStepAsync()).Outcome);
+        if (upgrades) Assert.Empty(driver.Taps);
+    }
+
     [Fact]
     public async Task RepeatedUnreadableScoutAbortsWithoutChargingForAnotherSearch()
     {
