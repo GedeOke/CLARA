@@ -4,6 +4,10 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-14
+
+### Added
+- [Add] add confirmed outcome scoring and historical income comparisons
 ## [1.7.0] - 2026-12-14
 
 ### Added

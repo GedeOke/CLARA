@@ -76,6 +76,67 @@ dotnet test Clara.sln
 dotnet run --project src/Clara.Cli -- simulate --steps 11
 ```
 
+## Offline village planning
+
+From the extracted Windows release, try the included fictional scenario. All planning commands print JSON and work without opening the game. For a source build replace `.\clara.exe` with `dotnet run --project src/Clara.Cli --`.
+
+```powershell
+.\clara.exe plan --scenario docs/examples/plan.json
+```
+
+The example compares saving with buying one wall immediately. Saving finishes the building at 18:00 UTC. Buying the wall first finishes at 22:00 UTC. The four-hour difference assumes 500,000 gold per hour. Edit a copy of the example to model your own village.
+
+- Use whole Gold or Elixir units, UTC timestamps and integer seconds. Give the target a stable instance ID and the **destination** level. Confirm costs, builder availability, prerequisites and reserve yourself. A builder with `wallsOnly: true` cannot start a building.
+- Use `null` for unknown income. Zero means no income. Optional `lowIncomePerHour` and `highIncomePerHour` run separate cases. If rankings disagree Clara withholds a winner. The default finish deadline is seven days. Set `horizonSeconds` to change it.
+- A comparison is hypothetical. The following commands save the example locally, replay it and compare changes without rewriting the original.
+
+```powershell
+$f = .\clara.exe plan --scenario docs/examples/plan.json --save | ConvertFrom-Json
+.\clara.exe history --village demo
+.\clara.exe explain --forecast $f.id --replay
+.\clara.exe explain --forecast $f.id --compare my-edited-plan.json
+```
+
+### Import and inspect
+
+```powershell
+.\clara.exe import --file village.json
+.\clara.exe snapshot --village '#YOURTAG'
+.\clara.exe inspect --image village.png --digits assets/digits
+.\clara.exe inspect --image counter.png --crop
+```
+
+The supported [public export sample](https://gist.github.com/FireSquid6/17d56e08a5a7746ca1be5c215090420f) has a tag, Unix timestamp and Home Village buildings with data, lvl and optional cnt or timer. Other sections are ignored. Timers yield estimated finishes. Grouped rows do not identify individual buildings. If snapshots disagree at the same instant, use `snapshot --village '#YOURTAG' --select ID` with the chosen inventory hash. An optional scenario field `"evidenceIds": ["HASH"]` links a saved plan to that village's selected snapshot as of the scenario time.
+
+Inspection reads a 16:9 Home Village screenshot using default regions or a pre-cropped counter. Scores measure glyph overlap. Confirm candidates manually. Neither a screenshot nor an inventory automatically fills current balances or builder availability.
+
+### Check a forecast against a result
+
+Save a forecast **before** the observed start. After confirming what happened, write the following fields to a local file, replacing the example values. Use UTC whole seconds. The selected option is `save` or `wall`. Omit income if the interval is incomplete.
+
+```json
+{
+  "forecastId": "saved forecast ID",
+  "villageId": "demo",
+  "targetId": "building-1",
+  "level": 2,
+  "option": "wall",
+  "actualStartUtc": "2026-12-14T16:15:00Z",
+  "income": {"fromBalance":7000000,"toBalance":9000000,"spent":0,"bonuses":0,"seconds":15300,"capped":false}
+}
+```
+
+```powershell
+.\clara.exe outcome --file result.json
+.\clara.exe evaluate --village demo
+```
+
+Submitting a correction appends another observation. Evaluation uses the latest submission for each forecast. Set `changedPlan` to true if assumptions changed. If only completion bounds are known, provide `lastUnfinishedUtc` or `finishedByUtc` and leave the start null. These cases do not count toward start-time accuracy.
+
+Coverage is the fraction with scored starts. Errors are absolute seconds. The comparison rate uses the median of earlier confirmed, uncapped income intervals in that village and currency. Each interval ends at the observed start and excludes bonuses while adding back spending. Compare the two errors on the same paired sample. No suggestion automatically changes the configuration.
+
+History lives in `%LOCALAPPDATA%\CLARA\history.db`. Use `--db FILE` to isolate a test database. Keep database files and backups private. To permanently delete one village from the active database, repeat its ID with `forget --village ID --confirm ID`. Backups are separate.
+
 ## One-Time UI Template Calibration
 
 Monitor DPI scaling and window borders vary slightly across Windows setups, so CLARA crops UI button templates directly from your own Google Play Games PC window once before running live raids:

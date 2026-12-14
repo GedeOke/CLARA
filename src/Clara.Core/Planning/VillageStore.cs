@@ -5,6 +5,9 @@ namespace Clara.Core.Planning;
 
 public record Forecast(string Id, long SavedAt, string Revision, Scenario Inputs, Comparison Result);
 
+public record ReplayReport(Forecast Original, string Mode, string Revision, Scenario Inputs,
+    Comparison Result, bool MatchesOriginal, long? ChangeInDelaySeconds);
+
 public interface IForecastRepository
 {
     Forecast Save(Scenario scenario);
@@ -118,7 +121,7 @@ public sealed partial class VillageStore : IDisposable, IForecastRepository
             if (scenario.EvidenceIds is { Length: > 0 } ids)
             {
                 var snapshot = Snapshot(scenario.VillageId, Math.Min(Now, scenario.AsOfUtc.ToUnixTimeSeconds()));
-                if (ids.Length != 1 || ids[0] != snapshot.Selected?.Id)
+                if (ids.Length != 1 || snapshot.Selected == null || ids[0] != snapshot.Selected.Id)
                     throw new InvalidDataException("Expected the selected inventory ID for this village and scenario time.");
             }
             Append(forecast.Id, scenario.VillageId, "forecast", scenario.AsOfUtc.ToUnixTimeSeconds(), forecast);
@@ -133,6 +136,18 @@ public sealed partial class VillageStore : IDisposable, IForecastRepository
         using var cmd = Command("SELECT payload FROM entries WHERE id=$id AND kind='forecast'", ("$id", id));
         var json = cmd.ExecuteScalar() as string ?? throw new InvalidDataException("Forecast not found.");
         return JsonSerializer.Deserialize<Forecast>(json, Scenario.Json)!;
+    }
+
+    public ReplayReport Replay(string id, Scenario? replacement = null)
+    {
+        var original = Explain(id);
+        var s = replacement ?? original.Inputs;
+        if (s.VillageId != original.Inputs.VillageId || s.Currency != original.Inputs.Currency ||
+            s.Target?.Id != original.Inputs.Target?.Id || s.Target?.Level != original.Inputs.Target?.Level)
+            throw new InvalidDataException("Compare the same village, currency, target and level.");
+        var result = Planner.Compare(s);
+        return new(original, replacement == null && original.Revision == Planner.Revision ? "replay" : "comparison",
+            Planner.Revision, s, result, result == original.Result, result.DelaySeconds - original.Result.DelaySeconds);
     }
 
     public void Delete(string village) => Atomic(() =>

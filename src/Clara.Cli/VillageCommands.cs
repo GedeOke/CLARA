@@ -10,6 +10,8 @@ public static class VillageCommands
 {
     public static void Register(IConfigurator cfg)
     {
+        cfg.AddCommand<OutcomeCommand>("outcome").WithDescription("Record a confirmed result from a local JSON file.");
+        cfg.AddCommand<EvaluateCommand>("evaluate").WithDescription("Compare estimated and observed upgrade starts.");
         cfg.AddCommand<ImportCommand>("import").WithDescription("Import a saved village export.");
         cfg.AddCommand<SnapshotCommand>("snapshot").WithDescription("View or confirm an inventory snapshot.");
         cfg.AddCommand<InspectCommand>("inspect").WithDescription("Read resource candidates from a saved screenshot.");
@@ -74,6 +76,12 @@ public class HistoryCommand : Command<VillageSettings>
 
 public class ForecastSettings : StoreSettings
 {
+    [CommandOption("--replay")]
+    public bool Replay { get; init; }
+
+    [CommandOption("--compare <FILE>")]
+    public string? ComparisonFile { get; init; }
+
     [CommandOption("--forecast <ID>")]
     public required string Forecast { get; init; }
 }
@@ -83,6 +91,9 @@ public class ExplainCommand : Command<ForecastSettings>
     public override int Execute(CommandContext context, ForecastSettings settings)
     {
         using var db = settings.Open();
+        if (settings.ComparisonFile != null)
+            return VillageCommands.Print(db.Replay(settings.Forecast, Scenario.Parse(File.ReadAllText(settings.ComparisonFile))));
+        if (settings.Replay) return VillageCommands.Print(db.Replay(settings.Forecast));
         return VillageCommands.Print(db.Explain(settings.Forecast));
     }
 }
@@ -168,5 +179,26 @@ public class InspectCommand : Command<InspectSettings>
         }
         return VillageCommands.Print(new { reader = "glyph-iou-v1", gold = Read(layout.VillageGold),
             elixir = Read(layout.VillageElixir), dark = Read(layout.VillageDarkElixir) });
+    }
+}
+
+public class OutcomeCommand : Command<ImportSettings>
+{
+    public override int Execute(CommandContext context, ImportSettings settings)
+    {
+        var outcome = JsonSerializer.Deserialize<Outcome>(File.ReadAllText(settings.FileName), Scenario.Json)
+            ?? throw new InvalidDataException("Missing outcome.");
+        using var db = settings.Open();
+        db.Record(outcome);
+        return VillageCommands.Print(new { recorded = outcome.ForecastId });
+    }
+}
+
+public class EvaluateCommand : Command<VillageSettings>
+{
+    public override int Execute(CommandContext context, VillageSettings settings)
+    {
+        using var db = settings.Open();
+        return VillageCommands.Print(db.Evaluate(settings.Village));
     }
 }

@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Clara.Core.Planning;
 
-public record Builder(long BusySeconds, bool WallsOnly);
+public record Builder([property: JsonRequired] long BusySeconds, [property: JsonRequired] bool WallsOnly);
 public record Building(string Id, int Level, long? Cost, long? DurationSeconds, long? PrerequisiteWaitSeconds);
 public record WallOption(bool? Eligible, long? Cost);
 public record Scenario(int Schema, string VillageId, DateTimeOffset AsOfUtc, string Currency,
@@ -44,7 +44,8 @@ public record Scenario(int Schema, string VillageId, DateTimeOffset AsOfUtc, str
         Require((LowIncomePerHour == null && HighIncomePerHour == null) ||
             (LowIncomePerHour >= 0 && HighIncomePerHour >= LowIncomePerHour), "income range");
         Require(HorizonSeconds > 0, "horizonSeconds");
-        Require(Builders == null || Builders.All(b => b is { BusySeconds: >= 0 }), "builders");
+        Require(EvidenceIds == null || EvidenceIds.All(id => !string.IsNullOrWhiteSpace(id)), "evidenceIds");
+        Require(Builders == null || Builders.Length > 0 && Builders.All(b => b is { BusySeconds: >= 0 }), "builders");
         Require(Target == null || (!string.IsNullOrWhiteSpace(Target.Id) && Target.Level > 0), "target.id or level");
         Require(Target?.Cost is not < 0, "target.cost");
         Require(Target?.DurationSeconds is not < 0, "target.durationSeconds");

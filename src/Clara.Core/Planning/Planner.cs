@@ -18,6 +18,7 @@ public static class Planner
         string? winner = (save.Status, wall.Status) switch
         {
             ("unknown", _) or (_, "unknown") => null,
+            ("feasible", "feasible") when delay == 0 && (save.FinalBalance == null || wall.FinalBalance == null) => null,
             ("feasible", "feasible") when delay == 0 && save.FinalBalance == wall.FinalBalance => "tie",
             ("feasible", "feasible") when delay < 0 || (delay == 0 && wall.FinalBalance > save.FinalBalance) => "wall",
             ("feasible", _) => "save",
@@ -28,6 +29,7 @@ public static class Planner
         {
             > 0 => $"Buying the wall delays completion by {TimeSpan.FromSeconds(delay.Value)}. " +
                 $"The {wall.Gap} {s.Currency} shortfall must be covered by {save.StartUtc:O} to avoid delay.",
+            0 when winner == null => "Same finish time. Supply income to compare completion balances.",
             0 => "Same finish time. Compare balances at completion.",
             _ => $"Save: {save.Reason}. Wall: {wall.Reason}."
         };
@@ -55,7 +57,7 @@ public static class Planner
             if (balance < reserve) return new("blocked", "Wall would breach reserve");
         }
         var builder = s.Builders.Where(b => !b.WallsOnly).Min(b => (long?)b.BusySeconds);
-        if (builder == null) return new("blocked", "No eligible building builder");
+        if (builder == null) return new("blocked", "No builder available for buildings");
         if (s.Target?.Cost is not long cost) return new("unknown", "Provide building cost");
         var required = checked(cost + reserve);
         if (required > capacity) return new("blocked", "Increase capacity", required - capacity);
