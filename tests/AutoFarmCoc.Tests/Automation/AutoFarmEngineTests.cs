@@ -1,0 +1,279 @@
+using AutoFarmCoc.Core.Automation;
+using AutoFarmCoc.Core.Config;
+using AutoFarmCoc.Core.Drivers;
+using AutoFarmCoc.Core.Humanizer;
+using AutoFarmCoc.Core.Primitives;
+using AutoFarmCoc.Core.Scheduling;
+using AutoFarmCoc.Core.Vision;
+using OpenCvSharp;
+
+namespace AutoFarmCoc.Tests.Automation;
+
+public sealed class AutoFarmEngineTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"autofarm-fsm-{Guid.NewGuid():N}");
+    private readonly string _templatesDir;
+    private readonly string _logsDir;
+    private readonly Dictionary<string, Mat> _markers = new();
+
+    public AutoFarmEngineTests()
+    {
+        _templatesDir = Path.Combine(_tempDir, "templates");
+        _logsDir = Path.Combine(_tempDir, "logs");
+        Directory.CreateDirectory(_templatesDir);
+        Directory.CreateDirectory(_logsDir);
+
+        string[] names =
+        [
+            ScreenTemplateNames.AttackButton,
+            ScreenTemplateNames.FindMatchButton,
+            ScreenTemplateNames.NextBaseButton,
+            ScreenTemplateNames.EndBattleButton,
+            ScreenTemplateNames.ReturnHomeButton,
+            ScreenTemplateNames.DisconnectPopup,
+            ScreenTemplateNames.BuilderMenuHeader,
+            ScreenTemplateNames.WallUpgradeRow,
+            ScreenTemplateNames.UpgradeGoldButton,
+            ScreenTemplateNames.UpgradeElixirButton
+        ];
+
+        for (var i = 0; i < names.Length; i++)
+        {
+            var marker = CreateMarker(i + 1);
+            _markers[names[i]] = marker;
+            Cv2.ImWrite(Path.Combine(_templatesDir, names[i]), marker);
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (var mat in _markers.Values)
+        {
+            mat.Dispose();
+        }
+
+        if (Directory.Exists(_tempDir))
+        {
+            Directory.Delete(_tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RunStepAsync_ExecutesFullCycle_WallDump_SkipLowLoot_DeployRing_AndEarlySurrender()
+    {
+        var config = CreateTestConfig();
+        var fakeDriver = new ScriptedFakeDriver();
+
+        // 1. Disconnect popup -> engine taps popup to recover.
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.DisconnectPopup, 560, 320)));
+
+        // 2. Home Village with 9.5M Gold and 1/5 builders -> engine opens Builder Menu for Wall Dump.
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "9 500 000", elixir: "5 000 000", dark: "40 000", builders: "1/5"));
+
+        // 3. Builder Suggestion Menu -> engine taps wall row and confirms gold wall upgrade.
+        fakeDriver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 520, 70),
+            (ScreenTemplateNames.WallUpgradeRow, 520, 210),
+            (ScreenTemplateNames.UpgradeGoldButton, 620, 480)));
+
+        // 4. Back in Home Village with 5.5M Gold and 1/5 builders -> reserved builder stays free, opens Attack Menu.
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "5 500 000", elixir: "5 000 000", dark: "40 000", builders: "1/5"));
+
+        // 5. Attack Menu -> engine taps Find a Match.
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.FindMatchButton, 920, 485)));
+
+        // 6. First Enemy Scout has poor loot (180k / 210k / 400) -> engine taps Next.
+        fakeDriver.EnqueueFrame(BuildEnemyScoutFrame(gold: "180 000", elixir: "210 000", dark: "400"));
+
+        // 7. Second Enemy Scout is loaded (900k / 850k / 6200) -> engine zooms out & deploys 12 ring drops.
+        fakeDriver.EnqueueFrame(BuildEnemyScoutFrame(gold: "900 000", elixir: "850 000", dark: "6 200"));
+
+        // 8. Active Combat with collectors drained to 20k/10k and stalled across two checks -> engine surrenders early.
+        fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "20 000", elixir: "10 000", dark: "200"));
+        fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "20 000", elixir: "10 000", dark: "200"));
+
+        var now = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(11)),
+            new SessionScheduler(config.Session, new Random(11), now),
+            () => now);
+
+        Assert.Equal(EngineStepOutcome.RecoveredFromPopup, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.CompletedWallDump, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.StartingMatchmaking, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.SkippedEnemyBase, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.DeployedArmy, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.MonitoringCombat, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.SurrenderedEarlyForEfficiency, (await engine.RunStepAsync()).Outcome);
+
+        Assert.Equal(1, engine.Stats.PopupsRecovered);
+        Assert.Equal(1, engine.Stats.WallsUpgraded);
+        Assert.Equal(1, engine.Stats.BasesSkipped);
+        Assert.Equal(1, engine.Stats.RaidsStarted);
+        Assert.Equal(1, engine.Stats.RaidsCompleted);
+        Assert.Equal(1, fakeDriver.ZoomOutCalls);
+        Assert.True(fakeDriver.Taps.Count >= 18);
+        Assert.Equal(880_000, engine.Stats.TotalGoldLooted);
+        Assert.Equal(840_000, engine.Stats.TotalElixirLooted);
+    }
+
+    [Fact]
+    public async Task RunStepAsync_TriggersWatchdogEscapeAndDiagnosticCapture_OnRepeatedUnknownScreens()
+    {
+        var config = CreateTestConfig() with { MaxConsecutiveUnknownScreens = 2 };
+        var fakeDriver = new ScriptedFakeDriver();
+        fakeDriver.EnqueueFrame(new Mat(720, 1280, MatType.CV_8UC3, new Scalar(10, 10, 10)));
+        fakeDriver.EnqueueFrame(new Mat(720, 1280, MatType.CV_8UC3, new Scalar(10, 10, 10)));
+
+        var now = DateTimeOffset.UtcNow;
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(5)),
+            new SessionScheduler(config.Session, new Random(5), now),
+            () => now);
+
+        Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.WatchdogRecoveryTriggered, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(1, fakeDriver.EscapeCalls);
+        Assert.Equal(1, engine.Stats.WatchdogRecoveries);
+        Assert.Single(Directory.GetFiles(_logsDir, "stuck_*.png"));
+    }
+
+    private BotConfig CreateTestConfig() => new()
+    {
+        TemplatesDirectory = _templatesDir,
+        LogsDirectory = _logsDir,
+        Combat = new CombatConfig
+        {
+            Strategy = CombatStrategy.CollectorRing,
+            TroopSlotCount = 2,
+            DropsPerRound = 12,
+            DeployHeroes = false,
+            EarlyEndBattleIdleSeconds = 2,
+            MaxBattleDurationSeconds = 120
+        }
+    };
+
+    private Mat BuildFrame(params (string MarkerName, int X, int Y)[] stamps)
+    {
+        var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(42, 92, 46));
+        foreach (var (name, x, y) in stamps)
+        {
+            var patch = _markers[name];
+            using var dst = new Mat(frame, new Rect(x, y, patch.Cols, patch.Rows));
+            patch.CopyTo(dst);
+        }
+
+        return frame;
+    }
+
+    private Mat BuildHomeFrame(string gold, string elixir, string dark, string builders)
+    {
+        var rois = new RoiLayoutConfig();
+        var frame = BuildFrame((ScreenTemplateNames.AttackButton, 36, 608));
+        StampLabel(frame, rois.VillageGold, gold);
+        StampLabel(frame, rois.VillageElixir, elixir);
+        StampLabel(frame, rois.VillageDarkElixir, dark);
+        StampLabel(frame, rois.VillageBuilderCount, builders);
+        return frame;
+    }
+
+    private Mat BuildEnemyScoutFrame(string gold, string elixir, string dark)
+    {
+        var rois = new RoiLayoutConfig();
+        var frame = BuildFrame(
+            (ScreenTemplateNames.NextBaseButton, 1120, 515),
+            (ScreenTemplateNames.EndBattleButton, 35, 530));
+        StampLabel(frame, rois.EnemyGold, gold);
+        StampLabel(frame, rois.EnemyElixir, elixir);
+        StampLabel(frame, rois.EnemyDarkElixir, dark);
+        return frame;
+    }
+
+    private Mat BuildActiveCombatFrame(string gold, string elixir, string dark)
+    {
+        var rois = new RoiLayoutConfig();
+        var frame = BuildFrame((ScreenTemplateNames.EndBattleButton, 35, 530));
+        StampLabel(frame, rois.EnemyGold, gold);
+        StampLabel(frame, rois.EnemyElixir, elixir);
+        StampLabel(frame, rois.EnemyDarkElixir, dark);
+        return frame;
+    }
+
+    private static void StampLabel(Mat frame, Rect2D roi, string text)
+    {
+        using var rendered = CocDigitReader.RenderOutlinedLabelForTest(text, new Scalar(42, 92, 46));
+        using var resized = new Mat();
+        var targetW = Math.Min(roi.Width, rendered.Cols);
+        var targetH = Math.Min(roi.Height, rendered.Rows);
+        using var subSrc = new Mat(rendered, new Rect(0, 0, targetW, targetH));
+        using var subDst = new Mat(frame, new Rect(roi.X, roi.Y, targetW, targetH));
+        subSrc.CopyTo(subDst);
+    }
+
+    private static Mat CreateMarker(int seed)
+    {
+        var mat = new Mat(36, 56, MatType.CV_8UC3, new Scalar((seed * 37) % 255, (seed * 73) % 255, (seed * 113) % 255));
+        Cv2.Rectangle(mat, new Rect(2, 2, 52, 32), new Scalar(245, 245, 245), 2);
+        Cv2.Circle(mat, new Point(10 + ((seed * 4) % 34), 18), 7, new Scalar(250, 210, 30), -1);
+        Cv2.Line(mat, new Point(4, (seed * 5) % 32), new Point(50, 32 - ((seed * 3) % 28)), new Scalar(20, 240, 180), 2);
+        return mat;
+    }
+
+    private sealed class ScriptedFakeDriver : IDeviceDriver
+    {
+        private readonly Queue<Mat> _frames = new();
+        public List<Point2D> Taps { get; } = [];
+        public int ZoomOutCalls { get; private set; }
+        public int EscapeCalls { get; private set; }
+
+        public void EnqueueFrame(Mat frame) => _frames.Enqueue(frame);
+
+        public Mat CaptureFrame()
+        {
+            if (_frames.Count == 0)
+            {
+                return new Mat(720, 1280, MatType.CV_8UC3, Scalar.Black);
+            }
+
+            return _frames.Dequeue();
+        }
+
+        public Task TapAsync(Point2D canonicalPoint, CancellationToken cancellationToken = default)
+        {
+            Taps.Add(canonicalPoint);
+            return Task.CompletedTask;
+        }
+
+        public Task SwipeAsync(Point2D fromCanonical, Point2D toCanonical, int durationMs, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task ZoomOutAsync(CancellationToken cancellationToken = default)
+        {
+            ZoomOutCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task SendEscapeAsync(CancellationToken cancellationToken = default)
+        {
+            EscapeCalls++;
+            return Task.CompletedTask;
+        }
+
+        public Task DelayAsync(int milliseconds, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+    }
+}

@@ -1,0 +1,351 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using AutoFarmCoc.Core.Config;
+using AutoFarmCoc.Core.Humanizer;
+using AutoFarmCoc.Core.Primitives;
+using OpenCvSharp;
+
+namespace AutoFarmCoc.Core.Drivers;
+
+public readonly record struct GameWindowInfo(
+    nint Handle,
+    string Title,
+    Rect2D ClientScreenBounds);
+
+public sealed class Win32GpgDriver : IDeviceDriver
+{
+    private readonly BotConfig _config;
+    private readonly InputHumanizer _humanizer;
+
+    public Win32GpgDriver(BotConfig config, InputHumanizer? humanizer = null)
+    {
+        _config = config;
+        _humanizer = humanizer ?? new InputHumanizer();
+        TryEnableDpiAwareness();
+    }
+
+    public static void TryEnableDpiAwareness()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        try
+        {
+            Win32Native.SetProcessDpiAwarenessContext(Win32Native.DpiAwarenessContextPerMonitorAwareV2);
+        }
+        catch
+        {
+            // Process DPI context may already be locked by the host runner.
+        }
+    }
+
+    public GameWindowInfo FindWindowOrThrow()
+    {
+        var info = TryFindWindow(_config.WindowTitle);
+        if (info is null)
+        {
+            throw new InvalidOperationException(
+                $"Window containing '{_config.WindowTitle}' not found. Open Clash of Clans on Google Play Games PC in windowed mode.");
+        }
+
+        return info.Value;
+    }
+
+    public static GameWindowInfo? TryFindWindow(string titleSubstring)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        GameWindowInfo? matched = null;
+
+        Win32Native.EnumWindows((hWnd, _) =>
+        {
+            if (!Win32Native.IsWindowVisible(hWnd))
+            {
+                return true;
+            }
+
+            var length = Win32Native.GetWindowTextLength(hWnd);
+            if (length <= 0)
+            {
+                return true;
+            }
+
+            var sb = new StringBuilder(length + 1);
+            Win32Native.GetWindowText(hWnd, sb, sb.Capacity);
+            var title = sb.ToString();
+
+            if (!title.Contains(titleSubstring, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (Win32Native.IsIconic(hWnd))
+            {
+                Win32Native.ShowWindow(hWnd, Win32Native.SwRestore);
+            }
+
+            if (!TryGetClientScreenBounds(hWnd, out var bounds) || bounds.Width < 320 || bounds.Height < 240)
+            {
+                return true;
+            }
+
+            matched = new GameWindowInfo(hWnd, title, bounds);
+            return false;
+        }, nint.Zero);
+
+        return matched;
+    }
+
+    public unsafe Mat CaptureFrame()
+    {
+        var window = FindWindowOrThrow();
+        var width = window.ClientScreenBounds.Width;
+        var height = window.ClientScreenBounds.Height;
+
+        var screenDc = Win32Native.GetDC(nint.Zero);
+        var memDc = Win32Native.CreateCompatibleDC(screenDc);
+        nint dib = nint.Zero;
+        nint oldObj = nint.Zero;
+
+        try
+        {
+            var bmi = new Win32Native.BitmapInfo
+            {
+                BmiHeader = new Win32Native.BitmapInfoHeader
+                {
+                    BiSize = (uint)Marshal.SizeOf<Win32Native.BitmapInfoHeader>(),
+                    BiWidth = width,
+                    // Negative height creates a top-down DIB matching OpenCV row order.
+                    BiHeight = -height,
+                    BiPlanes = 1,
+                    BiBitCount = 32,
+                    BiCompression = 0
+                }
+            };
+
+            dib = Win32Native.CreateDIBSection(screenDc, ref bmi, 0, out var bitsPtr, nint.Zero, 0);
+            if (dib == nint.Zero || bitsPtr == nint.Zero)
+            {
+                throw new InvalidOperationException("CreateDIBSection failed while capturing game window.");
+            }
+
+            oldObj = Win32Native.SelectObject(memDc, dib);
+            Win32Native.PrintWindow(window.Handle, memDc, Win32Native.PwRenderFullContent);
+
+            using var rawBgra = Mat.FromPixelData(height, width, MatType.CV_8UC4, bitsPtr);
+            using var bgr = new Mat();
+            Cv2.CvtColor(rawBgra, bgr, ColorConversionCodes.BGRA2BGR);
+
+            // Hardware-accelerated surfaces occasionally render black on PrintWindow; fallback to desktop BitBlt.
+            var mean = Cv2.Mean(bgr);
+            if ((mean.Val0 + mean.Val1 + mean.Val2) < 3.0)
+            {
+                Win32Native.SetForegroundWindow(window.Handle);
+                Win32Native.BitBlt(
+                    memDc,
+                    0,
+                    0,
+                    width,
+                    height,
+                    screenDc,
+                    window.ClientScreenBounds.X,
+                    window.ClientScreenBounds.Y,
+                    Win32Native.SrcCopy);
+                Cv2.CvtColor(rawBgra, bgr, ColorConversionCodes.BGRA2BGR);
+            }
+
+            if (width == _config.CanonicalWidth && height == _config.CanonicalHeight)
+            {
+                return bgr.Clone();
+            }
+
+            var normalized = new Mat();
+            Cv2.Resize(
+                bgr,
+                normalized,
+                new Size(_config.CanonicalWidth, _config.CanonicalHeight),
+                0,
+                0,
+                InterpolationFlags.Area);
+            return normalized;
+        }
+        finally
+        {
+            if (oldObj != nint.Zero)
+            {
+                Win32Native.SelectObject(memDc, oldObj);
+            }
+
+            if (dib != nint.Zero)
+            {
+                Win32Native.DeleteObject(dib);
+            }
+
+            if (memDc != nint.Zero)
+            {
+                Win32Native.DeleteDC(memDc);
+            }
+
+            if (screenDc != nint.Zero)
+            {
+                Win32Native.ReleaseDC(nint.Zero, screenDc);
+            }
+        }
+    }
+
+    public async Task TapAsync(Point2D canonicalPoint, CancellationToken cancellationToken = default)
+    {
+        var window = FindWindowOrThrow();
+        Win32Native.SetForegroundWindow(window.Handle);
+
+        var screenPoint = CoordinateMapper.ToScreenPoint(
+            canonicalPoint,
+            _config.CanonicalWidth,
+            _config.CanonicalHeight,
+            window.ClientScreenBounds);
+
+        Win32Native.SetCursorPos(screenPoint.X, screenPoint.Y);
+        await Task.Delay(_humanizer.NextDelayMs(18, 40), cancellationToken);
+
+        SendMouseFlags(Win32Native.MouseEventFLeftDown);
+        await Task.Delay(_humanizer.NextDelayMs(42, 88), cancellationToken);
+        SendMouseFlags(Win32Native.MouseEventFLeftUp);
+    }
+
+    public async Task SwipeAsync(
+        Point2D fromCanonical,
+        Point2D toCanonical,
+        int durationMs,
+        CancellationToken cancellationToken = default)
+    {
+        var window = FindWindowOrThrow();
+        Win32Native.SetForegroundWindow(window.Handle);
+
+        var start = CoordinateMapper.ToScreenPoint(
+            fromCanonical,
+            _config.CanonicalWidth,
+            _config.CanonicalHeight,
+            window.ClientScreenBounds);
+        var end = CoordinateMapper.ToScreenPoint(
+            toCanonical,
+            _config.CanonicalWidth,
+            _config.CanonicalHeight,
+            window.ClientScreenBounds);
+
+        Win32Native.SetCursorPos(start.X, start.Y);
+        await Task.Delay(25, cancellationToken);
+        SendMouseFlags(Win32Native.MouseEventFLeftDown);
+
+        var steps = Math.Max(6, durationMs / 20);
+        var stepDelay = Math.Max(10, durationMs / steps);
+        for (var i = 1; i <= steps; i++)
+        {
+            var t = (double)i / steps;
+            var curX = (int)Math.Round(start.X + ((end.X - start.X) * t));
+            var curY = (int)Math.Round(start.Y + ((end.Y - start.Y) * t));
+            Win32Native.SetCursorPos(curX, curY);
+            await Task.Delay(stepDelay, cancellationToken);
+        }
+
+        SendMouseFlags(Win32Native.MouseEventFLeftUp);
+    }
+
+    public async Task ZoomOutAsync(CancellationToken cancellationToken = default)
+    {
+        var window = FindWindowOrThrow();
+        Win32Native.SetForegroundWindow(window.Handle);
+
+        var center = CoordinateMapper.ToScreenPoint(
+            new Point2D(_config.CanonicalWidth / 2, _config.CanonicalHeight / 2),
+            _config.CanonicalWidth,
+            _config.CanonicalHeight,
+            window.ClientScreenBounds);
+
+        Win32Native.SetCursorPos(center.X, center.Y);
+        await Task.Delay(30, cancellationToken);
+
+        for (var i = 0; i < 6; i++)
+        {
+            SendMouseFlags(Win32Native.MouseEventFWheel, wheelDelta: -120);
+            await Task.Delay(_humanizer.NextDelayMs(35, 65), cancellationToken);
+        }
+    }
+
+    public async Task SendEscapeAsync(CancellationToken cancellationToken = default)
+    {
+        var window = FindWindowOrThrow();
+        Win32Native.SetForegroundWindow(window.Handle);
+        await Task.Delay(30, cancellationToken);
+
+        var down = new Win32Native.Input
+        {
+            Type = Win32Native.InputKeyboard,
+            U = new Win32Native.InputUnion
+            {
+                Ki = new Win32Native.KeybdInput { WVk = Win32Native.VkEscape }
+            }
+        };
+        var up = new Win32Native.Input
+        {
+            Type = Win32Native.InputKeyboard,
+            U = new Win32Native.InputUnion
+            {
+                Ki = new Win32Native.KeybdInput
+                {
+                    WVk = Win32Native.VkEscape,
+                    DwFlags = Win32Native.KeyEventFKeyUp
+                }
+            }
+        };
+
+        Win32Native.Input[] inputs = [down, up];
+        Win32Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Win32Native.Input>());
+    }
+
+    public Task DelayAsync(int milliseconds, CancellationToken cancellationToken = default) =>
+        Task.Delay(Math.Max(0, milliseconds), cancellationToken);
+
+    private static void SendMouseFlags(uint flags, int wheelDelta = 0)
+    {
+        var input = new Win32Native.Input
+        {
+            Type = Win32Native.InputMouse,
+            U = new Win32Native.InputUnion
+            {
+                Mi = new Win32Native.MouseInput
+                {
+                    DwFlags = flags,
+                    MouseData = wheelDelta
+                }
+            }
+        };
+
+        Win32Native.Input[] inputs = [input];
+        Win32Native.SendInput(1, inputs, Marshal.SizeOf<Win32Native.Input>());
+    }
+
+    private static bool TryGetClientScreenBounds(nint hWnd, out Rect2D bounds)
+    {
+        bounds = default;
+        if (!Win32Native.GetClientRect(hWnd, out var clientRect))
+        {
+            return false;
+        }
+
+        var topLeft = new Win32Native.Win32Point { X = clientRect.Left, Y = clientRect.Top };
+        if (!Win32Native.ClientToScreen(hWnd, ref topLeft))
+        {
+            return false;
+        }
+
+        var width = clientRect.Right - clientRect.Left;
+        var height = clientRect.Bottom - clientRect.Top;
+        bounds = new Rect2D(topLeft.X, topLeft.Y, width, height);
+        return true;
+    }
+}

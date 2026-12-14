@@ -1,0 +1,332 @@
+using System.Text;
+using OpenCvSharp;
+
+namespace AutoFarmCoc.Core.Vision;
+
+public readonly record struct BuilderCounterReading(int FreeBuilders, int TotalBuilders);
+
+public sealed class CocDigitReader : IDisposable
+{
+    private const int GlyphWidth = 20;
+    private const int GlyphHeight = 28;
+
+    private readonly Dictionary<char, Mat> _glyphTemplates = new();
+    private bool _disposed;
+
+    public CocDigitReader(string? digitsDirectory = null)
+    {
+        LoadDefaultGlyphs();
+
+        if (!string.IsNullOrWhiteSpace(digitsDirectory) && Directory.Exists(digitsDirectory))
+        {
+            LoadCustomGlyphOverrides(digitsDirectory);
+        }
+    }
+
+    public long ReadNumber(Mat bgrRoi)
+    {
+        var text = ReadTokens(bgrRoi, allowSlash: false);
+        if (text.Length == 0)
+        {
+            return 0L;
+        }
+
+        return long.TryParse(text, out var value) ? value : 0L;
+    }
+
+    public BuilderCounterReading? ReadBuilderCounter(Mat bgrRoi)
+    {
+        var text = ReadTokens(bgrRoi, allowSlash: true);
+        var slashIndex = text.IndexOf('/');
+        if (slashIndex <= 0 || slashIndex >= text.Length - 1)
+        {
+            return null;
+        }
+
+        var left = text[..slashIndex];
+        var right = text[(slashIndex + 1)..];
+
+        if (int.TryParse(left, out var free) &&
+            int.TryParse(right, out var total) &&
+            total > 0 &&
+            free >= 0 &&
+            free <= total)
+        {
+            return new BuilderCounterReading(free, total);
+        }
+
+        return null;
+    }
+
+    public int ExportSegmentedGlyphs(Mat bgrRoi, string outputDirectory)
+    {
+        Directory.CreateDirectory(outputDirectory);
+        using var whiteMask = ExtractWhiteGlyphMask(bgrRoi);
+        var boxes = SegmentGlyphBoxes(whiteMask);
+
+        for (var i = 0; i < boxes.Count; i++)
+        {
+            using var sub = new Mat(whiteMask, boxes[i]);
+            using var normalized = NormalizeBinaryGlyph(sub);
+            Cv2.ImWrite(Path.Combine(outputDirectory, $"glyph_{i:D2}.png"), normalized);
+        }
+
+        return boxes.Count;
+    }
+
+    public static Mat RenderOutlinedLabelForTest(string text, Scalar backgroundBgr)
+    {
+        var width = Math.Max(140, (text.Length * 22) + 28);
+        var canvas = new Mat(40, width, MatType.CV_8UC3, backgroundBgr);
+        var cursorX = 12;
+
+        foreach (var ch in text)
+        {
+            if (ch == ' ')
+            {
+                cursorX += 10;
+                continue;
+            }
+
+            var token = ch.ToString();
+            var origin = new Point(cursorX, 30);
+            Cv2.PutText(canvas, token, origin, HersheyFonts.HersheySimplex, 0.78, new Scalar(0, 0, 0), 5, LineTypes.Link8);
+            Cv2.PutText(canvas, token, origin, HersheyFonts.HersheySimplex, 0.78, new Scalar(255, 255, 255), 2, LineTypes.Link8);
+            cursorX += ch == '/' ? 18 : 20;
+        }
+
+        return canvas;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        foreach (var mat in _glyphTemplates.Values)
+        {
+            mat.Dispose();
+        }
+
+        _glyphTemplates.Clear();
+        _disposed = true;
+    }
+
+    private string ReadTokens(Mat bgrRoi, bool allowSlash)
+    {
+        if (bgrRoi.Empty())
+        {
+            return string.Empty;
+        }
+
+        using var whiteMask = ExtractWhiteGlyphMask(bgrRoi);
+        var boxes = SegmentGlyphBoxes(whiteMask);
+        if (boxes.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(boxes.Count);
+        foreach (var box in boxes)
+        {
+            using var glyph = new Mat(whiteMask, box);
+            using var normalized = NormalizeBinaryGlyph(glyph);
+            var matched = ClassifyGlyph(normalized, allowSlash);
+            if (matched.HasValue)
+            {
+                sb.Append(matched.Value);
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private char? ClassifyGlyph(Mat normalizedGlyph, bool allowSlash)
+    {
+        char? bestChar = null;
+        var bestScore = -1.0;
+
+        foreach (var (symbol, template) in _glyphTemplates)
+        {
+            if (!allowSlash && symbol == '/')
+            {
+                continue;
+            }
+
+            var score = ComputeBinaryIoU(normalizedGlyph, template);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestChar = symbol;
+            }
+        }
+
+        return bestScore >= 0.32 ? bestChar : null;
+    }
+
+    private static double ComputeBinaryIoU(Mat a, Mat b)
+    {
+        using var intersection = new Mat();
+        using var union = new Mat();
+        Cv2.BitwiseAnd(a, b, intersection);
+        Cv2.BitwiseOr(a, b, union);
+
+        var unionPixels = Cv2.CountNonZero(union);
+        if (unionPixels == 0)
+        {
+            return 0.0;
+        }
+
+        return (double)Cv2.CountNonZero(intersection) / unionPixels;
+    }
+
+    private static Mat ExtractWhiteGlyphMask(Mat bgrOrGray)
+    {
+        var mask = new Mat();
+        if (bgrOrGray.Channels() == 1)
+        {
+            Cv2.Threshold(bgrOrGray, mask, 195, 255, ThresholdTypes.Binary);
+            return mask;
+        }
+
+        // Clash of Clans HUD counters use high-value, low-saturation white fills inside black strokes.
+        using var hsv = new Mat();
+        Cv2.CvtColor(bgrOrGray, hsv, ColorConversionCodes.BGR2HSV);
+        Cv2.InRange(hsv, new Scalar(0, 0, 195), new Scalar(180, 60, 255), mask);
+        return mask;
+    }
+
+    private static List<Rect> SegmentGlyphBoxes(Mat binaryMask)
+    {
+        Cv2.FindContours(
+            binaryMask,
+            out var contours,
+            out _,
+            RetrievalModes.External,
+            ContourApproximationModes.ApproxSimple);
+
+        var rawBoxes = new List<Rect>();
+        foreach (var contour in contours)
+        {
+            var box = Cv2.BoundingRect(contour);
+            if (box.Height >= 10 && box.Width >= 2)
+            {
+                rawBoxes.Add(box);
+            }
+        }
+
+        rawBoxes.Sort((a, b) => a.X.CompareTo(b.X));
+
+        // Merge vertically split fragments whose horizontal spans overlap by more than half.
+        var merged = new List<Rect>();
+        foreach (var box in rawBoxes)
+        {
+            if (merged.Count == 0)
+            {
+                merged.Add(box);
+                continue;
+            }
+
+            var prev = merged[^1];
+            var overlapStart = Math.Max(prev.X, box.X);
+            var overlapEnd = Math.Min(prev.Right, box.Right);
+            var overlapWidth = overlapEnd - overlapStart;
+            var minWidth = Math.Min(prev.Width, box.Width);
+
+            if (minWidth > 0 && overlapWidth > minWidth * 0.5)
+            {
+                var left = Math.Min(prev.X, box.X);
+                var top = Math.Min(prev.Y, box.Y);
+                var right = Math.Max(prev.Right, box.Right);
+                var bottom = Math.Max(prev.Bottom, box.Bottom);
+                merged[^1] = new Rect(left, top, right - left, bottom - top);
+            }
+            else
+            {
+                merged.Add(box);
+            }
+        }
+
+        return merged;
+    }
+
+    private static Mat NormalizeBinaryGlyph(Mat tightBinaryCrop)
+    {
+        var canvas = new Mat(GlyphHeight, GlyphWidth, MatType.CV_8UC1, Scalar.Black);
+        if (tightBinaryCrop.Empty() || tightBinaryCrop.Cols <= 0 || tightBinaryCrop.Rows <= 0)
+        {
+            return canvas;
+        }
+
+        // Preserve aspect ratio inside the 20x28 box so narrow digits like '1' never stretch into blocks.
+        var scale = Math.Min(
+            (GlyphWidth - 2.0) / tightBinaryCrop.Cols,
+            (GlyphHeight - 2.0) / tightBinaryCrop.Rows);
+
+        var scaledW = Math.Clamp((int)Math.Round(tightBinaryCrop.Cols * scale), 1, GlyphWidth);
+        var scaledH = Math.Clamp((int)Math.Round(tightBinaryCrop.Rows * scale), 1, GlyphHeight);
+
+        using var resized = new Mat();
+        Cv2.Resize(tightBinaryCrop, resized, new Size(scaledW, scaledH), 0, 0, InterpolationFlags.Linear);
+        Cv2.Threshold(resized, resized, 110, 255, ThresholdTypes.Binary);
+
+        var offsetX = (GlyphWidth - scaledW) / 2;
+        var offsetY = (GlyphHeight - scaledH) / 2;
+        using var target = new Mat(canvas, new Rect(offsetX, offsetY, scaledW, scaledH));
+        resized.CopyTo(target);
+        return canvas;
+    }
+
+    private void LoadDefaultGlyphs()
+    {
+        char[] symbols = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '/'];
+        foreach (var symbol in symbols)
+        {
+            using var rendered = RenderOutlinedLabelForTest(symbol.ToString(), new Scalar(30, 30, 30));
+            using var mask = ExtractWhiteGlyphMask(rendered);
+            var boxes = SegmentGlyphBoxes(mask);
+            if (boxes.Count > 0)
+            {
+                using var crop = new Mat(mask, boxes[0]);
+                _glyphTemplates[symbol] = NormalizeBinaryGlyph(crop);
+            }
+        }
+    }
+
+    private void LoadCustomGlyphOverrides(string digitsDirectory)
+    {
+        for (var digit = 0; digit <= 9; digit++)
+        {
+            TryOverrideGlyph((char)('0' + digit), Path.Combine(digitsDirectory, $"{digit}.png"));
+        }
+
+        TryOverrideGlyph('/', Path.Combine(digitsDirectory, "slash.png"));
+    }
+
+    private void TryOverrideGlyph(char symbol, string filePath)
+    {
+        if (!File.Exists(filePath))
+        {
+            return;
+        }
+
+        using var loaded = Cv2.ImRead(filePath, ImreadModes.Color);
+        if (loaded.Empty())
+        {
+            return;
+        }
+
+        using var mask = ExtractWhiteGlyphMask(loaded);
+        var boxes = SegmentGlyphBoxes(mask);
+        using var sourceCrop = boxes.Count > 0 ? new Mat(mask, boxes[0]) : mask.Clone();
+
+        if (_glyphTemplates.Remove(symbol, out var previous))
+        {
+            previous.Dispose();
+        }
+
+        _glyphTemplates[symbol] = NormalizeBinaryGlyph(sourceCrop);
+    }
+}
