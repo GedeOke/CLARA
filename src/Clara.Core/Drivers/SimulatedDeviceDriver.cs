@@ -41,7 +41,7 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
 
     public Mat CaptureFrame()
     {
-        var phase = _stepIndex % 11;
+        var phase = _stepIndex % 12;
         _stepIndex++;
 
         return phase switch
@@ -49,16 +49,16 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
             0 => BuildHome("9 400 000", "5 100 000", "45 000", "1/5"),
             1 => BuildStamps(
                 (ScreenTemplateNames.BuilderMenuHeader, 520, 70),
-                (ScreenTemplateNames.WallUpgradeRow, 520, 210),
-                (ScreenTemplateNames.UpgradeGoldButton, 620, 480)),
-            2 => BuildHome("5 400 000", "5 100 000", "45 000", "1/5"),
-            3 => BuildStamps((ScreenTemplateNames.FindMatchButton, 920, 485)),
-            4 => BuildScout("220 000", "190 000", "700"),
-            5 => BuildScout("860 000", "790 000", "5 800"),
-            6 => BuildCombat("40 000", "30 000", "400"),
+                (ScreenTemplateNames.WallUpgradeRow, 520, 210)),
+            2 => BuildStamps((ScreenTemplateNames.UpgradeGoldButton, 620, 480)),
+            3 => BuildHome("5 400 000", "5 100 000", "45 000", "1/5"),
+            4 => BuildStamps((ScreenTemplateNames.FindMatchButton, 920, 485)),
+            5 => BuildScout("220 000", "190 000", "700"),
+            6 => BuildScout("860 000", "790 000", "5 800"),
             7 => BuildCombat("40 000", "30 000", "400"),
-            8 => BuildStamps((ScreenTemplateNames.ReturnHomeButton, 565, 608)),
-            9 => BuildHome("6 200 000", "5 900 000", "50 000", "2/5"),
+            8 => BuildCombat("40 000", "30 000", "400"),
+            9 => BuildStamps((ScreenTemplateNames.ReturnHomeButton, 565, 608)),
+            10 => BuildHome("6 200 000", "5 900 000", "50 000", "2/5"),
             _ => BuildStamps(
                 (ScreenTemplateNames.BuilderMenuHeader, 520, 70),
                 (ScreenTemplateNames.UpgradeGoldButton, 620, 480))

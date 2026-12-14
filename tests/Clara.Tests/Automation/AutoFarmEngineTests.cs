@@ -70,10 +70,11 @@ public sealed class AutoFarmEngineTests : IDisposable
         // 2. Home Village with 9.5M Gold and 1/5 builders -> engine opens Builder Menu for Wall Dump.
         fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "9 500 000", elixir: "5 000 000", dark: "40 000", builders: "1/5"));
 
-        // 3. Builder Suggestion Menu -> engine taps wall row and confirms gold wall upgrade.
+        // 3. Builder Suggestion Menu -> engine taps wall row, then re-captures fresh frame for gold wall upgrade button.
         fakeDriver.EnqueueFrame(BuildFrame(
             (ScreenTemplateNames.BuilderMenuHeader, 520, 70),
-            (ScreenTemplateNames.WallUpgradeRow, 520, 210),
+            (ScreenTemplateNames.WallUpgradeRow, 520, 210)));
+        fakeDriver.EnqueueFrame(BuildFrame(
             (ScreenTemplateNames.UpgradeGoldButton, 620, 480)));
 
         // 4. Back in Home Village with 5.5M Gold and 1/5 builders -> reserved builder stays free, opens Attack Menu.
@@ -150,6 +151,78 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(1, fakeDriver.EscapeCalls);
         Assert.Equal(1, engine.Stats.WatchdogRecoveries);
         Assert.Single(Directory.GetFiles(_logsDir, "stuck_*.png"));
+    }
+
+    [Fact]
+    public async Task RunStepAsync_WallDump_RecapturesFreshFrameAfterTappingWallRow()
+    {
+        var config = CreateTestConfig();
+        var fakeDriver = new ScriptedFakeDriver();
+
+        // Home Village with capped Elixir -> triggers DumpToWall (Elixir).
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "4 600 000", elixir: "18 000 000", dark: "46 000", builders: "2/5"));
+
+        // Drawer open: only header + wall row visible (no upgrade button yet).
+        fakeDriver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
+
+        // Fresh frame after tapping Wall row: bottom-bar Elixir upgrade button appears.
+        fakeDriver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.UpgradeElixirButton, 775, 588)));
+
+        var now = new DateTimeOffset(2026, 12, 14, 15, 0, 0, TimeSpan.Zero);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(21)),
+            new SessionScheduler(config.Session, new Random(21), now),
+            () => now);
+
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        var wallReport = await engine.RunStepAsync();
+
+        Assert.Equal(EngineStepOutcome.CompletedWallDump, wallReport.Outcome);
+        Assert.Equal(1, engine.Stats.WallsUpgraded);
+        Assert.Equal(0, fakeDriver.EscapeCalls);
+        Assert.True(fakeDriver.Taps.Count >= 3);
+    }
+
+    [Fact]
+    public async Task RunStepAsync_BuilderMenu_TapsCloseButtonInsteadOfEscape_WhenClosingDrawer()
+    {
+        var config = CreateTestConfig();
+        var fakeDriver = new ScriptedFakeDriver();
+
+        // Drawer visible with no pending economy decision -> engine should tap red X close button, not SendEscape.
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56)));
+
+        var now = new DateTimeOffset(2026, 12, 14, 15, 0, 0, TimeSpan.Zero);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(31)),
+            new SessionScheduler(config.Session, new Random(31), now),
+            () => now);
+
+        var report = await engine.RunStepAsync();
+
+        Assert.Equal(EngineStepOutcome.ClosedBuilderMenu, report.Outcome);
+        Assert.Equal(0, fakeDriver.EscapeCalls);
+        Assert.Single(fakeDriver.Taps);
+
+        var tap = fakeDriver.Taps[0];
+        var closeRoi = config.Rois.BuilderMenuCloseButton;
+        Assert.InRange(tap.X, closeRoi.X, closeRoi.X + closeRoi.Width);
+        Assert.InRange(tap.Y, closeRoi.Y, closeRoi.Y + closeRoi.Height);
     }
 
     private BotConfig CreateTestConfig() => new()

@@ -564,66 +564,81 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         var window = driver.FindWindowOrThrow();
 
         using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) =>
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
         {
             e.Cancel = true;
             ClaraLog.Warn("RunCommand", "CtrlCInterrupt");
-            cts.Cancel();
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Run loop already exited while Ctrl+C was being dispatched.
+            }
         };
-
-        using var hotkey = new Win32HotkeyMonitor(() => cts.Cancel());
-        hotkey.Start();
-
-        using var digitReader = new CocDigitReader(config.DigitsDirectory);
-        var scheduler = new SessionScheduler(config.Session);
-        var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler);
-
-        ClaraLog.Info(
-            "RunCommand",
-            "AttachedToWindow",
-            ("title", window.Title),
-            ("width", window.ClientScreenBounds.Width),
-            ("height", window.ClientScreenBounds.Height),
-            ("f10Registered", hotkey.IsRegistered));
-
-        AnsiConsole.MarkupLine(
-            "[green]Attached to window[/] '{0}' ({1}x{2}). Global F10 kill-switch: [yellow]{3}[/].",
-            Markup.Escape(window.Title),
-            window.ClientScreenBounds.Width,
-            window.ClientScreenBounds.Height,
-            hotkey.IsRegistered ? "active" : "unavailable (use Ctrl+C)");
-
-        var step = 0;
-        EngineStepReport lastReport = new(EngineStepOutcome.UnknownScreenWaiting, GameScreen.Unknown, "Starting...");
+        Console.CancelKeyPress += cancelHandler;
 
         try
         {
-            await AnsiConsole.Live(BuildDashboardTable(engine, lastReport, step))
-                .AutoClear(false)
-                .StartAsync(async liveCtx =>
-                {
-                    while (!cts.IsCancellationRequested)
+            using var hotkey = new Win32HotkeyMonitor(() => cts.Cancel());
+            hotkey.Start();
+
+            using var digitReader = new CocDigitReader(config.DigitsDirectory);
+            var scheduler = new SessionScheduler(config.Session);
+            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler);
+
+            ClaraLog.Info(
+                "RunCommand",
+                "AttachedToWindow",
+                ("title", window.Title),
+                ("width", window.ClientScreenBounds.Width),
+                ("height", window.ClientScreenBounds.Height),
+                ("f10Registered", hotkey.IsRegistered));
+
+            AnsiConsole.MarkupLine(
+                "[green]Attached to window[/] '{0}' ({1}x{2}). Global F10 kill-switch: [yellow]{3}[/].",
+                Markup.Escape(window.Title),
+                window.ClientScreenBounds.Width,
+                window.ClientScreenBounds.Height,
+                hotkey.IsRegistered ? "active" : "unavailable (use Ctrl+C)");
+
+            var step = 0;
+            EngineStepReport lastReport = new(EngineStepOutcome.UnknownScreenWaiting, GameScreen.Unknown, "Starting...");
+
+            try
+            {
+                await AnsiConsole.Live(BuildDashboardTable(engine, lastReport, step))
+                    .AutoClear(false)
+                    .StartAsync(async liveCtx =>
                     {
-                        lastReport = await engine.RunStepAsync(cts.Token);
-                        step++;
-                        liveCtx.UpdateTarget(BuildDashboardTable(engine, lastReport, step));
-                        liveCtx.Refresh();
-
-                        if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                        while (!cts.IsCancellationRequested)
                         {
-                            ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
-                            break;
-                        }
-                    }
-                });
-        }
-        catch (OperationCanceledException)
-        {
-            ClaraLog.Info("RunCommand", "StoppedByUser", ("stepsCompleted", step));
-            AnsiConsole.MarkupLine("[yellow]CLARA stopped by user interrupt (F10 / Ctrl+C).[/]");
-        }
+                            lastReport = await engine.RunStepAsync(cts.Token);
+                            step++;
+                            liveCtx.UpdateTarget(BuildDashboardTable(engine, lastReport, step));
+                            liveCtx.Refresh();
 
-        return 0;
+                            if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                            {
+                                ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
+                                break;
+                            }
+                        }
+                    });
+            }
+            catch (OperationCanceledException)
+            {
+                ClaraLog.Info("RunCommand", "StoppedByUser", ("stepsCompleted", step));
+                AnsiConsole.MarkupLine("[yellow]CLARA stopped by user interrupt (F10 / Ctrl+C).[/]");
+            }
+
+            return 0;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+        }
     }
 
     internal static Table BuildDashboardTable(AutoFarmEngine engine, EngineStepReport report, int stepCount)

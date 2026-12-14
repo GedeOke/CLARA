@@ -161,6 +161,7 @@ public sealed record RoiLayoutConfig
     public Rect2D ConfirmSurrenderButton { get; init; } = new(698, 424, 186, 80);
     public Rect2D ReturnHomeButton { get; init; } = new(604, 594, 156, 66);
     public Rect2D BuilderIconButton { get; init; } = new(1168, 608, 102, 102);
+    public Rect2D BuilderMenuCloseButton { get; init; } = new(1244, 58, 30, 38);
     public Rect2D ArmyBarFirstSlot { get; init; } = new(252, 626, 70, 86);
     public int ArmySlotStepX { get; init; } = 76;
 }
