@@ -4,6 +4,10 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-14
+
+### Added
+- [Add] add offline building and wall schedule comparisons
 ## [1.4.1] - 2026-12-14
 
 ### Fixed
@@ -50,12 +54,3 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `EconomyPlanner` enforcing `minimumReserveGold` protection, dedicated 1-builder wall reservation (`reserveBuilderForWalls`), wall dumping, and auto-suggested building upgrades.
 - `CocDigitReader` HSV white-glyph resource and builder counter (`Free/Total`) OCR, `TemplateMatcher` with non-maximum suppression, and `ScreenDetector`.
 - `AutoFarmEngine` finite state machine supporting `CollectorRing` perimeter deployment, early loot-stall surrender, randomized break scheduling, and stuck-screen watchdog captures.
-
-
-
-
-
-
-
-
-

@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "villageId": "demo",
+  "asOfUtc": "2026-12-14T12:00:00Z",
+  "currency": "Gold",
+  "balance": 9000000,
+  "capacity": 12000000,
+  "reserve": 1000000,
+  "incomePerHour": 500000,
+  "builders": [{ "busySeconds": 0, "wallsOnly": false }],
+  "target": {
+    "id": "building-1",
+    "level": 2,
+    "cost": 8000000,
+    "durationSeconds": 21600,
+    "prerequisiteWaitSeconds": 0
+  },
+  "wall": { "eligible": true, "cost": 2000000 }
+}

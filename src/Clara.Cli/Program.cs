@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Reflection;
 using Clara.Core.Automation;
 using Clara.Core.Branding;
@@ -108,6 +108,7 @@ static CommandApp BuildCommandApp()
             return 1;
         });
 
+        VillageCommands.Register(cfg);
         cfg.AddCommand<RunCommand>("run")
             .WithDescription("Start unattended farming on Google Play Games PC (press F10 or Ctrl+C to stop).");
 
