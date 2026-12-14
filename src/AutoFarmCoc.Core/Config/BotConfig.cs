@@ -120,14 +120,14 @@ public sealed record SessionConfig
 // Regions of interest normalized to a 1280x720 Clash of Clans viewport.
 public sealed record RoiLayoutConfig
 {
-    public Rect2D VillageBuilderCount { get; init; } = new(545, 18, 95, 34);
-    public Rect2D VillageGold { get; init; } = new(1025, 20, 195, 32);
-    public Rect2D VillageElixir { get; init; } = new(1025, 72, 195, 32);
-    public Rect2D VillageDarkElixir { get; init; } = new(1055, 124, 165, 32);
+    public Rect2D VillageBuilderCount { get; init; } = new(545, 16, 110, 38);
+    public Rect2D VillageGold { get; init; } = new(1010, 18, 230, 38);
+    public Rect2D VillageElixir { get; init; } = new(1010, 70, 230, 38);
+    public Rect2D VillageDarkElixir { get; init; } = new(1035, 122, 205, 38);
 
-    public Rect2D EnemyGold { get; init; } = new(68, 76, 175, 32);
-    public Rect2D EnemyElixir { get; init; } = new(68, 118, 175, 32);
-    public Rect2D EnemyDarkElixir { get; init; } = new(68, 160, 155, 32);
+    public Rect2D EnemyGold { get; init; } = new(68, 74, 220, 38);
+    public Rect2D EnemyElixir { get; init; } = new(68, 116, 220, 38);
+    public Rect2D EnemyDarkElixir { get; init; } = new(68, 158, 190, 38);
 
     public Rect2D AttackButton { get; init; } = new(24, 592, 124, 102);
     public Rect2D FindMatchButton { get; init; } = new(896, 470, 250, 92);
