@@ -108,7 +108,7 @@ $f = .\clara.exe plan --scenario docs/examples/plan.json --save | ConvertFrom-Js
 
 The supported [public export sample](https://gist.github.com/FireSquid6/17d56e08a5a7746ca1be5c215090420f) has a tag, Unix timestamp and Home Village buildings with data, lvl and optional cnt or timer. Other sections are ignored. Timers yield estimated finishes. Grouped rows do not identify individual buildings. If snapshots disagree at the same instant, use `snapshot --village '#YOURTAG' --select ID` with the chosen inventory hash. An optional scenario field `"evidenceIds": ["HASH"]` links a saved plan to that village's selected snapshot as of the scenario time.
 
-Inspection reads a 16:9 Home Village screenshot using default regions or a pre-cropped counter. Scores measure glyph overlap. Confirm candidates manually. Neither a screenshot nor an inventory automatically fills current balances or builder availability.
+Inspection reads a 16:9 Home Village screenshot using default regions or a pre-cropped counter. Full screenshots require a recognized Home Village screen. Other screens return unavailable readings. The bundled digit bank loads by default. Optional normalized masks such as `3.hud.png` supplement the original digit templates. Scores measure glyph overlap. Confirm candidates manually. Neither a screenshot nor an inventory automatically fills current balances or builder availability.
 
 ### Check a forecast against a result
 
@@ -186,7 +186,7 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `clara capture [-o <path>]` | Capture the Clash of Clans client area normalized to `1280x720`. |
 | `clara calibrate check` | Display calibration status for all required and optional template PNGs. |
 | `clara calibrate crop -i <png> -n <name> -x <px> -y <px> --width <px> --height <px>` | Slice a template directly from a `1280x720` capture into `assets/templates/`. |
-| `clara test-ocr -i <png> [--export-glyphs <dir>]` | Parse village and enemy resource counters and preview `EconomyPlanner` + `LootEvaluator` decisions. |
+| `clara test-ocr -i <png> [--export-glyphs <dir>]` | Read counters for the detected screen only. Preview decisions only for complete village or scouting readings. |
 | `clara simulate [-s <steps>]` | Run an offline synthetic raid, wall-dump, and building-upgrade simulation. |
 
 ## Configuration Reference (`config/appsettings.json`)

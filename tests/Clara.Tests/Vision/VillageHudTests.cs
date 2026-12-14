@@ -1,0 +1,32 @@
+using Clara.Core.Vision;
+using OpenCvSharp;
+
+namespace Clara.Tests.Vision;
+
+public class VillageHudTests
+{
+    private static readonly string Root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
+    private static Mat Crop(string name) => Cv2.ImRead(Path.Combine(Root, "tests/Clara.Tests/Vision/Fixtures", name + ".png"));
+
+    [Theory]
+    [InlineData("gold", 17175366)]
+    [InlineData("elixir", 11711536)]
+    [InlineData("dark", 212107)]
+    public void ActualVillageHudMatchesBothReaders(string name, long expected)
+    {
+        using var crop = Crop(name);
+        using var reader = new CocDigitReader(Path.Combine(Root, "assets/digits"));
+        Assert.Equal(expected, reader.ReadNumber(crop));
+        var result = reader.Inspect(crop);
+        Assert.Equal(expected, result.Value);
+        Assert.Equal(expected.ToString().Length, result.Glyphs);
+    }
+
+    [Fact]
+    public void ActualBuilderCountIsPreserved()
+    {
+        using var crop = Crop("builder");
+        using var reader = new CocDigitReader(Path.Combine(Root, "assets/digits"));
+        Assert.Equal(new BuilderCounterReading(1, 5), reader.ReadBuilderCounter(crop));
+    }
+}

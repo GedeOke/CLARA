@@ -165,19 +165,24 @@ public class InspectCommand : Command<InspectSettings>
     {
         using var image = Cv2.ImRead(settings.Image, ImreadModes.Color);
         if (image.Empty()) throw new InvalidDataException("Unreadable image.");
-        using var reader = new CocDigitReader(settings.Digits);
+        using var reader = new CocDigitReader(settings.Digits ?? ClaraRuntime.ResolvePath("assets/digits"));
         if (settings.Crop) return VillageCommands.Print(reader.Inspect(image));
         if (image.Width * 9 != image.Height * 16)
             throw new InvalidDataException("Expected a 16:9 Home Village screenshot or use --crop for one counter.");
         using var frame = new Mat();
         Cv2.Resize(image, frame, new Size(1280,720));
         var layout = new RoiLayoutConfig();
+        using var detector = new ScreenDetector(ClaraRuntime.ResolvePath("assets/templates"));
+        var screen = detector.Detect(frame).Screen;
         object Read(Rect2D area)
         {
             using var crop = new Mat(frame, new Rect(area.X, area.Y, area.Width, area.Height));
-            return new { area, reading = reader.Inspect(crop) };
+            return new { area, reading = reader.InspectCounter(crop, screen, false) };
         }
-        return VillageCommands.Print(new { reader = "glyph-iou-v1", gold = Read(layout.VillageGold),
+        var area = layout.VillageBuilderCount;
+        using var builderCrop = new Mat(frame, new Rect(area.X, area.Y, area.Width, area.Height));
+        var builders = screen == GameScreen.HomeVillage ? reader.ReadBuilderCounter(builderCrop) : null;
+        return VillageCommands.Print(new { reader = "glyph-iou-v2", builders, screen = screen.ToString(), gold = Read(layout.VillageGold),
             elixir = Read(layout.VillageElixir), dark = Read(layout.VillageDarkElixir) });
     }
 }

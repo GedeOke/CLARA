@@ -1008,52 +1008,52 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
         using var eElixirMat = Slice(frame, rois.EnemyElixir);
         using var eDarkMat = Slice(frame, rois.EnemyDarkElixir);
 
-        var builders = reader.ReadBuilderCounter(vBuilderMat);
-        var village = new VillageResources(
-            reader.ReadNumber(vGoldMat),
-            reader.ReadNumber(vElixirMat),
-            reader.ReadNumber(vDarkMat),
-            builders?.FreeBuilders ?? 0,
-            builders?.TotalBuilders ?? 5);
-
-        var enemy = new EnemyLoot(
-            reader.ReadNumber(eGoldMat, allowTintedLoot: true),
-            reader.ReadNumber(eElixirMat, allowTintedLoot: true),
-            reader.ReadNumber(eDarkMat));
-
-        var econDecision = EconomyPlanner.Decide(village, config.Economy);
-        var matchDecision = LootEvaluator.Evaluate(enemy, nextCount: 0, config.LootFilter);
-
-        ClaraLog.Info(
-            "TestOcr",
-            "Evaluated",
-            ("image", imagePath),
-            ("vGold", village.Gold),
-            ("vElixir", village.Elixir),
-            ("vDark", village.DarkElixir),
-            ("builders", builders is null ? "unreadable" : $"{builders.Value.FreeBuilders}/{builders.Value.TotalBuilders}"),
-            ("econDecision", econDecision.Kind),
-            ("eGold", enemy.Gold),
-            ("eElixir", enemy.Elixir),
-            ("eDark", enemy.DarkElixir),
-            ("matchDecision", matchDecision.Kind));
-
+        using var detector = new ScreenDetector(config.TemplatesDirectory, config.TemplateMatchThreshold);
+        var screen = detector.Detect(frame).Screen;
         var table = new Table()
             .Border(TableBorder.Rounded)
             .Title($"[bold gold1]{ClaraBrandInfo.Acronym} OCR Readout & Decision Preview[/]")
             .AddColumn("Region")
             .AddColumn("Parsed Value");
+        table.AddRow("Screen", screen.ToString());
 
-        table.AddRow("Village Gold", village.Gold.ToString("N0"));
-        table.AddRow("Village Elixir", village.Elixir.ToString("N0"));
-        table.AddRow("Village Dark Elixir", village.DarkElixir.ToString("N0"));
-        table.AddRow("Village Builders", builders is null ? "Unreadable" : $"{builders.Value.FreeBuilders}/{builders.Value.TotalBuilders}");
-        table.AddRow("Economy Decision", $"{econDecision.Kind} ({econDecision.Currency}): {Markup.Escape(econDecision.Reason)}");
-        table.AddRow("Enemy Gold", enemy.Gold.ToString("N0"));
-        table.AddRow("Enemy Elixir", enemy.Elixir.ToString("N0"));
-        table.AddRow("Enemy Dark Elixir", enemy.DarkElixir.ToString("N0"));
-        table.AddRow("Matchmaking Decision", $"{matchDecision.Kind}: {Markup.Escape(matchDecision.Reason)}");
+        long? Counter(string name, Mat crop, bool enemy = false, bool tinted = false)
+        {
+            var result = reader.InspectCounter(crop, screen, enemy, tinted);
+            table.AddRow(name, result.Value?.ToString("N0") ?? result.Status);
+            return result.Value;
+        }
 
+        if (screen == GameScreen.HomeVillage)
+        {
+            var gold = Counter("Village Gold", vGoldMat);
+            var elixir = Counter("Village Elixir", vElixirMat);
+            var dark = Counter("Village Dark Elixir", vDarkMat);
+            var builders = reader.ReadBuilderCounter(vBuilderMat);
+            table.AddRow("Village Builders", builders is { } b ? $"{b.FreeBuilders}/{b.TotalBuilders}" : "Unreadable");
+            if (gold is long g && elixir is long e && dark is long d && builders is { } count)
+            {
+                var village = new VillageResources(g, e, d, count.FreeBuilders, count.TotalBuilders);
+                var decision = EconomyPlanner.Decide(village, config.Economy);
+                table.AddRow("Economy Decision", $"{decision.Kind} ({decision.Currency}): {Markup.Escape(decision.Reason)}");
+            }
+        }
+        else if (screen is GameScreen.EnemyBaseScout or GameScreen.ActiveCombat)
+        {
+            var gold = Counter("Enemy Gold", eGoldMat, true, true);
+            var elixir = Counter("Enemy Elixir", eElixirMat, true, true);
+            var dark = Counter("Enemy Dark Elixir", eDarkMat, true);
+            if (screen == GameScreen.EnemyBaseScout && gold is long g && elixir is long e && dark is long d)
+            {
+                var decision = LootEvaluator.Evaluate(new EnemyLoot(g, e, d), 0, config.LootFilter);
+                table.AddRow("Matchmaking Decision", $"{decision.Kind}: {Markup.Escape(decision.Reason)}");
+            }
+        }
+        else
+        {
+            table.AddRow("Counters", "Unavailable on this screen");
+        }
+        ClaraLog.Info("TestOcr", "ScreenReadout", ("screen", screen));
         AnsiConsole.Write(table);
 
         if (!string.IsNullOrWhiteSpace(settings.ExportGlyphsDir))

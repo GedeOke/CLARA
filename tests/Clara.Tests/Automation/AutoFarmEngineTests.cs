@@ -457,6 +457,26 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Empty(fakeDriver.Taps);
     }
 
+    [Theory]
+    [InlineData(ScreenTemplateNames.AttackButton)]
+    [InlineData(ScreenTemplateNames.NextBaseButton)]
+    public async Task MissingCountersNeverTriggerAnAction(string marker)
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildFrame((marker, 40, 605)));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        var report = await engine.RunStepAsync();
+
+        Assert.Empty(driver.Taps);
+        Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, report.Outcome);
+        Assert.Equal(0, engine.Stats.BasesSkipped);
+    }
+
     private BotConfig CreateTestConfig() => new()
     {
         TemplatesDirectory = _templatesDir,
@@ -518,14 +538,8 @@ public sealed class AutoFarmEngineTests : IDisposable
         return frame;
     }
 
-    private static void StampLabel(Mat frame, Rect2D roi, string text)
-    {
-        using var rendered = CocDigitReader.RenderOutlinedLabelForTest(text, new Scalar(42, 92, 46));
-        using var resized = new Mat();
-        Cv2.Resize(rendered, resized, new Size(roi.Width, roi.Height), 0, 0, InterpolationFlags.Nearest);
-        using var subDst = new Mat(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height));
-        resized.CopyTo(subDst);
-    }
+    private static void StampLabel(Mat frame, Rect2D roi, string text) =>
+        SimulatedDeviceDriver.StampLabel(frame, roi, text);
 
     private static Mat CreateMarker(int seed)
     {

@@ -12,6 +12,7 @@ public sealed class CocDigitReader : IDisposable
     private const int GlyphHeight = 28;
 
     private readonly Dictionary<char, Mat> _glyphTemplates = new();
+    private readonly Dictionary<char, Mat> _hudVariants = new();
     private bool _disposed;
 
     public CocDigitReader(string? digitsDirectory = null)
@@ -34,10 +35,18 @@ public sealed class CocDigitReader : IDisposable
 
     public record Inspection(string Status, long? Value, double MinimumScore, int Glyphs);
 
-    public Inspection Inspect(Mat crop)
+    public Inspection InspectCounter(Mat crop, GameScreen screen, bool enemy, bool tinted = false)
+    {
+        var visible = enemy
+            ? screen is GameScreen.EnemyBaseScout or GameScreen.ActiveCombat
+            : screen == GameScreen.HomeVillage;
+        return visible ? Inspect(crop, tinted) : new("unavailable", null, 0, 0);
+    }
+
+    public Inspection Inspect(Mat crop, bool tinted = false)
     {
         if (crop.Empty()) return new("missing", null, 0, 0);
-        using var mask = ExtractWhiteGlyphMask(crop, false);
+        using var mask = ExtractWhiteGlyphMask(crop, tinted);
         var boxes = SegmentGlyphBoxes(mask);
         if (boxes.Count == 0) return new("missing", null, 0, 0);
         var text = new StringBuilder();
@@ -49,7 +58,7 @@ public sealed class CocDigitReader : IDisposable
             using var glyph = new Mat(mask, box);
             using var normalized = NormalizeBinaryGlyph(glyph);
             var best = _glyphTemplates.Where(g => char.IsAsciiDigit(g.Key))
-                .Select(g => (Digit: g.Key, Score: ComputeBinaryIoU(normalized, g.Value)))
+                .Select(g => (Digit: g.Key, Score: Score(normalized, g.Key, g.Value)))
                 .OrderByDescending(g => g.Score).Take(2).ToArray();
             minimum = Math.Min(minimum, best[0].Score);
             if (minimum < 0.5 || best[0].Score - best[1].Score < 0.05)
@@ -154,6 +163,8 @@ public sealed class CocDigitReader : IDisposable
         }
 
         _glyphTemplates.Clear();
+        foreach (var variant in _hudVariants.Values) variant.Dispose();
+        _hudVariants.Clear();
         _disposed = true;
     }
 
@@ -200,7 +211,7 @@ public sealed class CocDigitReader : IDisposable
                 continue;
             }
 
-            var score = ComputeBinaryIoU(normalizedGlyph, template);
+            var score = Score(normalizedGlyph, symbol, template);
             if (score > bestScore)
             {
                 bestScore = score;
@@ -209,6 +220,13 @@ public sealed class CocDigitReader : IDisposable
         }
 
         return bestScore >= 0.32 ? bestChar : null;
+    }
+
+    private double Score(Mat glyph, char symbol, Mat template)
+    {
+        var score = ComputeBinaryIoU(glyph, template);
+        return _hudVariants.TryGetValue(symbol, out var variant)
+            ? Math.Max(score, ComputeBinaryIoU(glyph, variant)) : score;
     }
 
     private static double ComputeBinaryIoU(Mat a, Mat b)
@@ -295,6 +313,15 @@ public sealed class CocDigitReader : IDisposable
             }
         }
 
+        // A reflection on the left of the storage bar can form a thin diagonal.
+        // Only discard an isolated leading streak, never a wide digit within the number.
+        if (merged.Count > 1 && merged[0].Width >= 2 * merged[0].Height &&
+            merged[1].Left - merged[0].Right > merged[0].Height)
+        {
+            using var streak = new Mat(binaryMask, merged[0]);
+            if (Cv2.CountNonZero(streak) < streak.Total() * 0.35)
+                merged.RemoveAt(0);
+        }
         return merged;
     }
 
@@ -346,6 +373,16 @@ public sealed class CocDigitReader : IDisposable
         var loadedCount = 0;
         for (var digit = 0; digit <= 9; digit++)
         {
+            // ExportSegmentedGlyphs already normalized these binary masks.
+            var path = Path.Combine(digitsDirectory, $"{digit}.hud.png");
+            if (File.Exists(path))
+            {
+                var variant = Cv2.ImRead(path, ImreadModes.Grayscale);
+                if (variant.Width == GlyphWidth && variant.Height == GlyphHeight)
+                    _hudVariants.Add((char)('0' + digit), variant);
+                else
+                    variant.Dispose();
+            }
             if (TryOverrideGlyph((char)('0' + digit), Path.Combine(digitsDirectory, $"{digit}.png")))
             {
                 loadedCount++;

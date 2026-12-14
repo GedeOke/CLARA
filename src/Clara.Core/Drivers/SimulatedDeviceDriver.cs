@@ -129,13 +129,21 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
         return frame;
     }
 
-    private static void StampLabel(Mat frame, Rect2D roi, string text)
+    public static void StampLabel(Mat frame, Rect2D roi, string text)
     {
-        using var rendered = CocDigitReader.RenderOutlinedLabelForTest(text, new Scalar(42, 92, 46));
-        using var resized = new Mat();
-        Cv2.Resize(rendered, resized, new Size(roi.Width, roi.Height), 0, 0, InterpolationFlags.Nearest);
+        // Keep synthetic digits at native size. Scaling an entire string can change
+        // the shape of the same digit depending on the number of thousands separators.
+        using var rendered = CocDigitReader.RenderOutlinedLabelForTest(text.Replace(" ", ""), new Scalar(42, 92, 46));
         using var subDst = new Mat(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height));
-        resized.CopyTo(subDst);
+        if (text.Contains('/') || rendered.Width > roi.Width + 12 || roi.Height < 22)
+        {
+            Cv2.Resize(rendered, subDst, new Size(roi.Width, roi.Height), 0, 0, InterpolationFlags.Nearest);
+            return;
+        }
+        var width = Math.Min(rendered.Width, roi.Width);
+        using var source = new Mat(rendered, new Rect((rendered.Width - width) / 2, 10, width, 22));
+        using var target = new Mat(subDst, new Rect(roi.Width - width, (roi.Height - 22) / 2, width, 22));
+        source.CopyTo(target);
     }
 
     private static Mat CreateMarker(int seed)

@@ -200,9 +200,12 @@ public sealed class AutoFarmEngine
         _currentNextCount = 0;
         _activeRaidInitialLoot = null;
 
+        if (ReadVillageResources(frame) is not { } resources)
+            return await WaitForCountersAsync(detection.Screen, ct);
+
         await CollectResourceBubblesAsync(frame, ct);
 
-        var resources = ReadVillageResources(frame);
+
         Stats.LastVillageResources = resources;
 
         var economyDecision = EconomyPlanner.Decide(resources, _config.Economy, _wallDrainActive);
@@ -650,7 +653,8 @@ public sealed class AutoFarmEngine
         DateTimeOffset now,
         CancellationToken ct)
     {
-        var enemyLoot = ReadEnemyLoot(frame);
+        if (ReadEnemyLoot(frame) is not { } enemyLoot)
+            return await WaitForCountersAsync(detection.Screen, ct);
         var decision = LootEvaluator.Evaluate(enemyLoot, _currentNextCount, _config.LootFilter);
         ClaraLog.Info(
             "LootEvaluator",
@@ -966,7 +970,8 @@ public sealed class AutoFarmEngine
                 "Waiting for matchmaking screen to finish loading.");
         }
 
-        var remaining = ReadEnemyLoot(frame);
+        if (ReadEnemyLoot(frame) is not { } remaining)
+            return await WaitForCountersAsync(detection.Screen, ct);
         var remainingCombined = remaining.CombinedGoldElixir;
 
         if (remainingCombined < _lastObservedRemainingLoot)
@@ -1078,36 +1083,38 @@ public sealed class AutoFarmEngine
         }
     }
 
-    private VillageResources ReadVillageResources(Mat frame)
+    private async Task<EngineStepReport> WaitForCountersAsync(GameScreen screen, CancellationToken ct)
+    {
+        await _driver.DelayAsync(800, ct);
+        return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting, screen, "Waiting for readable HUD counters.");
+    }
+
+    private VillageResources? ReadVillageResources(Mat frame)
     {
         using var goldMat = CropSafe(frame, _config.Rois.VillageGold);
         using var elixirMat = CropSafe(frame, _config.Rois.VillageElixir);
         using var darkMat = CropSafe(frame, _config.Rois.VillageDarkElixir);
         using var builderMat = CropSafe(frame, _config.Rois.VillageBuilderCount);
 
-        var gold = _digitReader.ReadNumber(goldMat);
-        var elixir = _digitReader.ReadNumber(elixirMat);
-        var dark = _digitReader.ReadNumber(darkMat);
-        var builders = _digitReader.ReadBuilderCounter(builderMat);
-
-        return new VillageResources(
-            gold,
-            elixir,
-            dark,
-            builders?.FreeBuilders ?? 0,
-            builders?.TotalBuilders ?? 5);
+        if (_digitReader.Inspect(goldMat).Value is not long gold ||
+            _digitReader.Inspect(elixirMat).Value is not long elixir ||
+            _digitReader.Inspect(darkMat).Value is not long dark ||
+            _digitReader.ReadBuilderCounter(builderMat) is not { } builders)
+            return null;
+        return new VillageResources(gold, elixir, dark, builders.FreeBuilders, builders.TotalBuilders);
     }
 
-    private EnemyLoot ReadEnemyLoot(Mat frame)
+    private EnemyLoot? ReadEnemyLoot(Mat frame)
     {
         using var goldMat = CropSafe(frame, _config.Rois.EnemyGold);
         using var elixirMat = CropSafe(frame, _config.Rois.EnemyElixir);
         using var darkMat = CropSafe(frame, _config.Rois.EnemyDarkElixir);
 
-        return new EnemyLoot(
-            _digitReader.ReadNumber(goldMat, allowTintedLoot: true),
-            _digitReader.ReadNumber(elixirMat, allowTintedLoot: true),
-            _digitReader.ReadNumber(darkMat));
+        if (_digitReader.Inspect(goldMat, tinted: true).Value is not long gold ||
+            _digitReader.Inspect(elixirMat, tinted: true).Value is not long elixir ||
+            _digitReader.Inspect(darkMat).Value is not long dark)
+            return null;
+        return new EnemyLoot(gold, elixir, dark);
     }
 
     private void CreditLootDelta(EnemyLoot remaining)
