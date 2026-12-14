@@ -5,10 +5,10 @@ namespace Clara.Core.Humanizer;
 public sealed class InputHumanizer
 {
     // Outer grass diamond anchors on a 1280x720 zoomed-out Clash of Clans playfield (accounting for 78px GPG sidebar).
-    private static readonly Point2D TopVertex = new(680, 74);
-    private static readonly Point2D RightVertex = new(1205, 340);
-    private static readonly Point2D BottomVertex = new(680, 578);
-    private static readonly Point2D LeftVertex = new(155, 340);
+    private static readonly Point2D TopVertex = new(680, 68);
+    private static readonly Point2D RightVertex = new(1218, 340);
+    private static readonly Point2D BottomVertex = new(680, 582);
+    private static readonly Point2D LeftVertex = new(142, 340);
 
     private readonly Random _random;
 

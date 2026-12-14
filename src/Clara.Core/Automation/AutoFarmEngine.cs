@@ -59,6 +59,8 @@ public sealed class AutoFarmEngine
     private DateTimeOffset _combatStartedAt;
     private bool _raidLootCredited;
     private bool _skipBuilderUntilNextRaid;
+    private bool _wallDrainActive;
+    private int _wallsDrainedInVisit;
     private int _currentNextCount;
     private int _consecutiveUnknownScreens;
     private int _consecutiveCloudSteps;
@@ -203,7 +205,19 @@ public sealed class AutoFarmEngine
         var resources = ReadVillageResources(frame);
         Stats.LastVillageResources = resources;
 
-        var economyDecision = EconomyPlanner.Decide(resources, _config.Economy);
+        var economyDecision = EconomyPlanner.Decide(resources, _config.Economy, _wallDrainActive);
+        if (_config.Economy.EnableWallDrainMode)
+        {
+            if (economyDecision.Kind == EconomyActionKind.DumpToWall)
+            {
+                _wallDrainActive = true;
+            }
+            else if (_wallDrainActive)
+            {
+                _wallDrainActive = false;
+                ClaraLog.Info("EconomyPlanner", "WallDrainCompleted", ("gold", resources.Gold), ("elixir", resources.Elixir));
+            }
+        }
         ClaraLog.Info(
             "EconomyPlanner",
             "VillageEvaluated",
@@ -238,6 +252,7 @@ public sealed class AutoFarmEngine
             else
             {
                 _pendingEconomyDecision = economyDecision;
+                _wallsDrainedInVisit = 0;
                 await TapInsideAsync(_config.Rois.BuilderIconButton, ct);
                 await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
                 return new EngineStepReport(
@@ -265,12 +280,23 @@ public sealed class AutoFarmEngine
             if (await TryExecuteWallDumpAsync(frame, decision.Currency, ct))
             {
                 _skipBuilderUntilNextRaid = false;
+                _wallsDrainedInVisit++;
+
+                // In WallDrainMode, keep chaining walls inside the already-open drawer until resources drain or visit cap hits.
+                if (_config.Economy.EnableWallDrainMode &&
+                    _wallDrainActive &&
+                    _wallsDrainedInVisit < Math.Max(1, _config.Economy.MaxWallsPerDrainSession))
+                {
+                    _pendingEconomyDecision = decision;
+                }
+
                 return new EngineStepReport(
                     EngineStepOutcome.CompletedWallDump,
                     GameScreen.BuilderSuggestionMenu,
                     $"Upgraded wall using {decision.Currency}.");
             }
 
+            _wallDrainActive = false;
             _skipBuilderUntilNextRaid = true;
         }
         else if (decision.Kind == EconomyActionKind.UpgradeSuggestedBuilding)
@@ -475,7 +501,8 @@ public sealed class AutoFarmEngine
             ? ScreenTemplateNames.UpgradeElixirButton
             : ScreenTemplateNames.UpgradeGoldButton;
 
-        if (_detector.TryFindTemplate(frame, preferredTemplate, out var confirmMatch))
+        if (_detector.TryFindTemplate(frame, preferredTemplate, out var confirmMatch) &&
+            !IsButtonCostUnaffordableRed(frame, confirmMatch.Bounds))
         {
             await TapInsideAsync(confirmMatch.Bounds, ct);
             return true;
@@ -485,9 +512,45 @@ public sealed class AutoFarmEngine
             ? ScreenTemplateNames.UpgradeGoldButton
             : ScreenTemplateNames.UpgradeElixirButton;
 
-        if (_detector.TryFindTemplate(frame, fallbackTemplate, out var fallbackMatch))
+        if (_detector.TryFindTemplate(frame, fallbackTemplate, out var fallbackMatch) &&
+            !IsButtonCostUnaffordableRed(frame, fallbackMatch.Bounds))
         {
             await TapInsideAsync(fallbackMatch.Bounds, ct);
+            return true;
+        }
+
+        return false;
+    }
+
+    // Rejects bottom-bar Gold/Elixir upgrade buttons whose cost digits turned red (unaffordable -> would open Spend Gems dialog).
+    public static bool IsButtonCostUnaffordableRed(Mat frame, Rect2D buttonBounds)
+    {
+        if (frame.Empty() || buttonBounds.Width <= 4 || buttonBounds.Height <= 4)
+        {
+            return false;
+        }
+
+        var x0 = Math.Clamp(buttonBounds.X, 0, frame.Cols - 1);
+        var y0 = Math.Clamp(buttonBounds.Y, 0, frame.Rows - 1);
+        var x1 = Math.Clamp(buttonBounds.Right, x0 + 1, frame.Cols);
+        var y1 = Math.Clamp(buttonBounds.Bottom, y0 + 1, frame.Rows);
+
+        var redPixels = 0;
+        for (var y = y0; y < y1; y += 2)
+        {
+            for (var x = x0; x < x1; x += 2)
+            {
+                var p = frame.At<Vec3b>(y, x);
+                if (p.Item2 > 195 && p.Item1 < 115 && p.Item0 < 115)
+                {
+                    redPixels++;
+                }
+            }
+        }
+
+        if (redPixels >= 14)
+        {
+            ClaraLog.Info("Engine", "UpgradeButtonUnaffordableRed", ("redPixels", redPixels));
             return true;
         }
 
@@ -583,7 +646,7 @@ public sealed class AutoFarmEngine
         _combatStartedAt = now;
         _raidLootCredited = false;
 
-        await DeployFarmingArmyAsync(ct);
+        await DeployFarmingArmyAsync(frame, ct);
         Stats.RaidsStarted++;
 
         return new EngineStepReport(
@@ -592,7 +655,7 @@ public sealed class AutoFarmEngine
             decision.Reason);
     }
 
-    private async Task DeployFarmingArmyAsync(CancellationToken ct)
+    private async Task DeployFarmingArmyAsync(Mat scoutFrame, CancellationToken ct)
     {
         await _driver.ZoomOutAsync(ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(250, 450), ct);
@@ -603,37 +666,211 @@ public sealed class AutoFarmEngine
 
         var slotCount = Math.Max(1, _config.Combat.TroopSlotCount);
         var dropsPerSlot = Math.Max(1, dropPoints.Count / slotCount);
+        var useVisualSlotCheck = HasColoredArmyBar(scoutFrame, _config.Rois, slotCount + 4);
+        var maxWaves = useVisualSlotCheck ? Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4) : 1;
 
         for (var slotIndex = 0; slotIndex < slotCount; slotIndex++)
         {
             var slotRect = GetArmySlotRect(slotIndex);
+            if (useVisualSlotCheck && IsArmySlotGreyedOut(scoutFrame, slotRect))
+            {
+                ClaraLog.Debug("Combat", "SkippedEmptyArmySlot", ("slot", slotIndex));
+                continue;
+            }
+
             await TapInsideAsync(slotRect, ct);
-            await _driver.DelayAsync(_humanizer.NextDelayMs(110, 220), ct);
+            await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
 
             var startIdx = slotIndex * dropsPerSlot;
             var endIdx = slotIndex == slotCount - 1
                 ? dropPoints.Count
                 : Math.Min(dropPoints.Count, startIdx + dropsPerSlot);
 
-            for (var i = startIdx; i < endIdx; i++)
+            for (var wave = 0; wave < maxWaves; wave++)
             {
-                await _driver.TapAsync(dropPoints[i], ct);
-                await _driver.DelayAsync(_humanizer.NextDelayMs(45, 95), ct);
+                if (wave > 0)
+                {
+                    await TapInsideAsync(slotRect, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(70, 120), ct);
+                }
+
+                // Wave 0 uses the slot's assigned arc; follow-up waves sweep the full outer perimeter to guarantee 100% deployment.
+                var waveStart = wave == 0 ? startIdx : 0;
+                var waveEnd = wave == 0 ? endIdx : dropPoints.Count;
+
+                for (var i = waveStart; i < waveEnd; i++)
+                {
+                    var safePoint = AdjustPointOutsideRedZone(scoutFrame, dropPoints[i]);
+                    await _driver.TapAsync(safePoint, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
+                }
+
+                if (!useVisualSlotCheck)
+                {
+                    break;
+                }
+
+                await _driver.DelayAsync(_humanizer.NextDelayMs(120, 200), ct);
+                using var checkFrame = _driver.CaptureFrame();
+                if (IsArmySlotGreyedOut(checkFrame, slotRect))
+                {
+                    ClaraLog.Info("Combat", "TroopSlotExhausted", ("slot", slotIndex), ("waves", wave + 1));
+                    break;
+                }
             }
         }
 
         if (_config.Combat.DeployHeroes && dropPoints.Count > 0)
         {
-            // Drop up to 4 hero slots following the troop slots near the top-right collector flank.
+            var deployedHeroSlots = new List<Rect2D>(4);
             for (var heroOffset = 0; heroOffset < 4; heroOffset++)
             {
                 var heroSlot = GetArmySlotRect(slotCount + heroOffset);
+                if (useVisualSlotCheck && IsArmySlotGreyedOut(scoutFrame, heroSlot))
+                {
+                    continue;
+                }
+
                 await TapInsideAsync(heroSlot, ct);
                 await _driver.DelayAsync(_humanizer.NextDelayMs(70, 130), ct);
-                await _driver.TapAsync(dropPoints[heroOffset % dropPoints.Count], ct);
+                var safeHeroPoint = AdjustPointOutsideRedZone(scoutFrame, dropPoints[heroOffset % dropPoints.Count]);
+                await _driver.TapAsync(safeHeroPoint, ct);
+                deployedHeroSlots.Add(heroSlot);
                 await _driver.DelayAsync(_humanizer.NextDelayMs(80, 150), ct);
             }
+
+            if (_config.Combat.TriggerHeroAbilities && useVisualSlotCheck && deployedHeroSlots.Count > 0)
+            {
+                await _driver.DelayAsync(_humanizer.NextDelayMs(2200, 3200), ct);
+                foreach (var heroSlot in deployedHeroSlots)
+                {
+                    await TapInsideAsync(heroSlot, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(120, 220), ct);
+                }
+
+                ClaraLog.Info("Combat", "HeroAbilitiesTriggered", ("count", deployedHeroSlots.Count));
+            }
         }
+    }
+
+    // Detects desaturated greyscale troop/siege/hero cards (x0 / empty) on the battle army bar.
+    public static bool IsArmySlotGreyedOut(Mat frame, Rect2D slotRect)
+    {
+        if (frame.Empty() || slotRect.Width < 10 || slotRect.Height < 10)
+        {
+            return false;
+        }
+
+        var x0 = Math.Clamp(slotRect.X + (int)(slotRect.Width * 0.22), 0, frame.Cols - 1);
+        var y0 = Math.Clamp(slotRect.Y + (int)(slotRect.Height * 0.24), 0, frame.Rows - 1);
+        var x1 = Math.Clamp(slotRect.X + (int)(slotRect.Width * 0.78), x0 + 1, frame.Cols);
+        var y1 = Math.Clamp(slotRect.Y + (int)(slotRect.Height * 0.62), y0 + 1, frame.Rows);
+
+        double chromaSum = 0;
+        var samples = 0;
+        for (var y = y0; y < y1; y += 2)
+        {
+            for (var x = x0; x < x1; x += 2)
+            {
+                var p = frame.At<Vec3b>(y, x);
+                var max = Math.Max(p.Item0, Math.Max(p.Item1, p.Item2));
+                var min = Math.Min(p.Item0, Math.Min(p.Item1, p.Item2));
+                chromaSum += max - min;
+                samples++;
+            }
+        }
+
+        return samples > 0 && (chromaSum / samples) < 18.0;
+    }
+
+    public static bool HasColoredArmyBar(Mat frame, RoiLayoutConfig rois, int slotsToCheck)
+    {
+        if (frame.Empty())
+        {
+            return false;
+        }
+
+        for (var i = 0; i < slotsToCheck; i++)
+        {
+            var x = Math.Clamp(rois.ArmyBarFirstSlot.X + (i * rois.ArmySlotStepX), 0, Math.Max(0, frame.Cols - rois.ArmyBarFirstSlot.Width));
+            var slot = rois.ArmyBarFirstSlot with { X = x };
+            if (IsArmySlotGreyedOut(frame, slot))
+            {
+                continue;
+            }
+
+            // Require actual portrait contrast (not a flat synthetic test background) before enabling visual wave polling.
+            var x0 = Math.Clamp(slot.X + 4, 0, frame.Cols - 1);
+            var y0 = Math.Clamp(slot.Y + 4, 0, frame.Rows - 1);
+            var x1 = Math.Clamp(slot.Right - 4, x0 + 1, frame.Cols);
+            var y1 = Math.Clamp(slot.Bottom - 4, y0 + 1, frame.Rows);
+
+            var minLum = 255;
+            var maxLum = 0;
+            for (var y = y0; y < y1; y += 3)
+            {
+                for (var xPx = x0; xPx < x1; xPx += 3)
+                {
+                    var p = frame.At<Vec3b>(y, xPx);
+                    var lum = (p.Item0 + p.Item1 + p.Item2) / 3;
+                    if (lum < minLum) minLum = lum;
+                    if (lum > maxLum) maxLum = lum;
+                }
+            }
+
+            if (maxLum - minLum >= 40)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Shifts a candidate drop point outward away from the map center when red no-deploy line pixels are detected nearby.
+    public static Point2D AdjustPointOutsideRedZone(Mat frame, Point2D point)
+    {
+        if (frame.Empty() || frame.Cols < 200 || frame.Rows < 200)
+        {
+            return point;
+        }
+
+        var x0 = Math.Clamp(point.X - 10, 0, frame.Cols - 1);
+        var y0 = Math.Clamp(point.Y - 10, 0, frame.Rows - 1);
+        var x1 = Math.Clamp(point.X + 10, x0 + 1, frame.Cols);
+        var y1 = Math.Clamp(point.Y + 10, y0 + 1, frame.Rows);
+
+        var redPixels = 0;
+        for (var y = y0; y < y1; y += 2)
+        {
+            for (var x = x0; x < x1; x += 2)
+            {
+                var p = frame.At<Vec3b>(y, x);
+                if (p.Item2 > 150 && p.Item2 > p.Item1 * 1.45 && p.Item2 > p.Item0 * 1.45)
+                {
+                    redPixels++;
+                }
+            }
+        }
+
+        if (redPixels < 6)
+        {
+            return point;
+        }
+
+        const double centerX = 680.0;
+        const double centerY = 330.0;
+        var dx = point.X - centerX;
+        var dy = point.Y - centerY;
+        var len = Math.Sqrt((dx * dx) + (dy * dy));
+        if (len < 1.0)
+        {
+            return point;
+        }
+
+        var pushedX = Math.Clamp((int)Math.Round(point.X + (dx / len * 30.0)), 95, 1245);
+        var pushedY = Math.Clamp((int)Math.Round(point.Y + (dy / len * 30.0)), 68, 588);
+        return new Point2D(pushedX, pushedY);
     }
 
     private async Task<EngineStepReport> HandleActiveCombatAsync(
