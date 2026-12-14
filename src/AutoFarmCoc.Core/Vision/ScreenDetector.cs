@@ -1,0 +1,188 @@
+using AutoFarmCoc.Core.Primitives;
+using OpenCvSharp;
+
+namespace AutoFarmCoc.Core.Vision;
+
+public enum GameScreen
+{
+    Unknown,
+    DisconnectPopup,
+    MaintenancePopup,
+    UnderAttackPopup,
+    BattleEndSummary,
+    EnemyBaseScout,
+    ActiveCombat,
+    BuilderSuggestionMenu,
+    AttackMenu,
+    CloudSearching,
+    HomeVillage
+}
+
+public static class ScreenTemplateNames
+{
+    public const string DisconnectPopup = "disconnect_popup.png";
+    public const string MaintenancePopup = "maintenance_popup.png";
+    public const string UnderAttackPopup = "under_attack_popup.png";
+    public const string ReturnHomeButton = "return_home_btn.png";
+    public const string NextBaseButton = "next_base_btn.png";
+    public const string EndBattleButton = "end_battle_btn.png";
+    public const string BuilderMenuHeader = "builder_menu_header.png";
+    public const string WallUpgradeRow = "wall_upgrade_row.png";
+    public const string UpgradeGoldButton = "upgrade_gold_btn.png";
+    public const string UpgradeElixirButton = "upgrade_elixir_btn.png";
+    public const string FindMatchButton = "find_match_btn.png";
+    public const string CloudCancelButton = "cloud_cancel_btn.png";
+    public const string AttackButton = "attack_btn.png";
+    public const string CollectorGoldBubble = "collector_gold_bubble.png";
+    public const string CollectorElixirBubble = "collector_elixir_bubble.png";
+    public const string CollectorDarkBubble = "collector_dark_bubble.png";
+
+    public static readonly IReadOnlyList<string> CoreTemplates =
+    [
+        AttackButton,
+        FindMatchButton,
+        NextBaseButton,
+        EndBattleButton,
+        ReturnHomeButton,
+        DisconnectPopup,
+        BuilderMenuHeader,
+        WallUpgradeRow,
+        UpgradeGoldButton,
+        UpgradeElixirButton
+    ];
+}
+
+public readonly record struct ScreenDetectionResult(
+    GameScreen Screen,
+    double Confidence,
+    Rect2D MatchedBounds);
+
+public sealed class ScreenDetector : IDisposable
+{
+    private readonly string _templatesDirectory;
+    private readonly double _threshold;
+    private readonly Dictionary<string, Mat> _templates = new(StringComparer.OrdinalIgnoreCase);
+    private bool _disposed;
+
+    public ScreenDetector(string templatesDirectory, double threshold = 0.82)
+    {
+        _templatesDirectory = templatesDirectory;
+        _threshold = threshold;
+        ReloadTemplates();
+    }
+
+    public void ReloadTemplates()
+    {
+        ClearTemplates();
+        if (!Directory.Exists(_templatesDirectory))
+        {
+            return;
+        }
+
+        foreach (var path in Directory.EnumerateFiles(_templatesDirectory, "*.png"))
+        {
+            var mat = Cv2.ImRead(path, ImreadModes.Color);
+            if (!mat.Empty())
+            {
+                _templates[Path.GetFileName(path)] = mat;
+            }
+            else
+            {
+                mat.Dispose();
+            }
+        }
+    }
+
+    public IReadOnlyList<string> GetMissingTemplates()
+    {
+        var missing = new List<string>();
+        foreach (var required in ScreenTemplateNames.CoreTemplates)
+        {
+            if (!_templates.ContainsKey(required))
+            {
+                missing.Add(required);
+            }
+        }
+
+        return missing;
+    }
+
+    public bool TryFindTemplate(Mat frame, string templateName, out TemplateMatchResult match, Rect2D? searchRoi = null)
+    {
+        if (!_templates.TryGetValue(templateName, out var template))
+        {
+            match = new TemplateMatchResult(false, 0.0, default);
+            return false;
+        }
+
+        match = TemplateMatcher.FindBest(frame, template, _threshold, searchRoi);
+        return match.Found;
+    }
+
+    public IReadOnlyList<TemplateMatchResult> FindAllTemplates(
+        Mat frame,
+        string templateName,
+        int maxResults = 12,
+        Rect2D? searchRoi = null)
+    {
+        if (!_templates.TryGetValue(templateName, out var template))
+        {
+            return [];
+        }
+
+        return TemplateMatcher.FindAll(frame, template, _threshold, maxResults, searchRoi);
+    }
+
+    public ScreenDetectionResult Detect(Mat frame)
+    {
+        if (frame.Empty())
+        {
+            return new ScreenDetectionResult(GameScreen.Unknown, 0.0, default);
+        }
+
+        (string Template, GameScreen Screen)[] orderedChecks =
+        [
+            (ScreenTemplateNames.DisconnectPopup, GameScreen.DisconnectPopup),
+            (ScreenTemplateNames.MaintenancePopup, GameScreen.MaintenancePopup),
+            (ScreenTemplateNames.UnderAttackPopup, GameScreen.UnderAttackPopup),
+            (ScreenTemplateNames.ReturnHomeButton, GameScreen.BattleEndSummary),
+            (ScreenTemplateNames.NextBaseButton, GameScreen.EnemyBaseScout),
+            (ScreenTemplateNames.EndBattleButton, GameScreen.ActiveCombat),
+            (ScreenTemplateNames.BuilderMenuHeader, GameScreen.BuilderSuggestionMenu),
+            (ScreenTemplateNames.FindMatchButton, GameScreen.AttackMenu),
+            (ScreenTemplateNames.CloudCancelButton, GameScreen.CloudSearching),
+            (ScreenTemplateNames.AttackButton, GameScreen.HomeVillage)
+        ];
+
+        foreach (var (templateName, screen) in orderedChecks)
+        {
+            if (TryFindTemplate(frame, templateName, out var match))
+            {
+                return new ScreenDetectionResult(screen, match.Confidence, match.Bounds);
+            }
+        }
+
+        return new ScreenDetectionResult(GameScreen.Unknown, 0.0, default);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        ClearTemplates();
+        _disposed = true;
+    }
+
+    private void ClearTemplates()
+    {
+        foreach (var mat in _templates.Values)
+        {
+            mat.Dispose();
+        }
+
+        _templates.Clear();
+    }
+}
