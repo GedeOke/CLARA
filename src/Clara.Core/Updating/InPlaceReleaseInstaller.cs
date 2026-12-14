@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using Clara.Core.Logging;
 
 namespace Clara.Core.Updating;
 
@@ -67,6 +68,13 @@ public sealed class InPlaceReleaseInstaller
 
         try
         {
+            ClaraLog.Info(
+                "Installer",
+                "DownloadStart",
+                ("version", release.Version),
+                ("asset", release.AssetName),
+                ("installDir", fullInstallDir));
+
             await DownloadArchiveAsync(release.DownloadUrl, archivePath, release.AssetSizeBytes, progress, cancellationToken);
             VerifySha256IfPresent(archivePath, release.Sha256Hex);
             ExtractArchiveSafely(archivePath, extractRoot);
@@ -92,6 +100,7 @@ public sealed class InPlaceReleaseInstaller
                 {
                     var defaultConfigCopy = Path.Combine(destDir!, "appsettings.default.json");
                     File.Copy(sourceFile, defaultConfigCopy, overwrite: true);
+                    ClaraLog.Info("Installer", "PreservedUserConfig", ("path", destinationPath));
                     continue;
                 }
 
@@ -100,6 +109,7 @@ public sealed class InPlaceReleaseInstaller
                      normalizedRel.StartsWith("assets/digits/", StringComparison.OrdinalIgnoreCase)) &&
                     File.Exists(destinationPath))
                 {
+                    ClaraLog.Debug("Installer", "PreservedUserAsset", ("file", normalizedRel));
                     continue;
                 }
 
@@ -110,6 +120,11 @@ public sealed class InPlaceReleaseInstaller
                     {
                         File.Copy(sourceFile, destinationPath + ".new", overwrite: true);
                         deferredSwap = true;
+                        ClaraLog.Warn("Installer", "ScheduledDeferredExeSwap", ("exe", destinationPath));
+                    }
+                    else
+                    {
+                        ClaraLog.Info("Installer", "ExecutableSwappedInPlace", ("exe", destinationPath));
                     }
 
                     filesUpdated++;
@@ -119,6 +134,13 @@ public sealed class InPlaceReleaseInstaller
                 File.Copy(sourceFile, destinationPath, overwrite: true);
                 filesUpdated++;
             }
+
+            ClaraLog.Info(
+                "Installer",
+                "InstallComplete",
+                ("version", release.Version),
+                ("filesUpdated", filesUpdated),
+                ("deferredSwap", deferredSwap));
 
             return new UpdateInstallReport(true, fullInstallDir, filesUpdated, deferredSwap);
         }

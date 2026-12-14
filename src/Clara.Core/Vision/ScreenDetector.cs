@@ -1,3 +1,4 @@
+using Clara.Core.Logging;
 using Clara.Core.Primitives;
 using OpenCvSharp;
 
@@ -76,6 +77,7 @@ public sealed class ScreenDetector : IDisposable
         ClearTemplates();
         if (!Directory.Exists(_templatesDirectory))
         {
+            ClaraLog.Warn("ScreenDetector", "TemplatesDirMissing", ("dir", _templatesDirectory));
             return;
         }
 
@@ -88,9 +90,18 @@ public sealed class ScreenDetector : IDisposable
             }
             else
             {
+                ClaraLog.Warn("ScreenDetector", "TemplateDecodeFailed", ("file", path));
                 mat.Dispose();
             }
         }
+
+        ClaraLog.Info(
+            "ScreenDetector",
+            "TemplatesLoaded",
+            ("dir", _templatesDirectory),
+            ("loaded", _templates.Count),
+            ("missingRequired", GetMissingTemplates().Count),
+            ("threshold", _threshold));
     }
 
     public IReadOnlyList<string> GetMissingTemplates()
@@ -154,14 +165,43 @@ public sealed class ScreenDetector : IDisposable
             (ScreenTemplateNames.AttackButton, GameScreen.HomeVillage)
         ];
 
+        var bestMissTemplate = "none";
+        var bestMissScore = 0.0;
+
         foreach (var (templateName, screen) in orderedChecks)
         {
-            if (TryFindTemplate(frame, templateName, out var match))
+            if (!_templates.TryGetValue(templateName, out var template))
             {
+                continue;
+            }
+
+            var match = TemplateMatcher.FindBest(frame, template, _threshold);
+            if (match.Found)
+            {
+                ClaraLog.Debug(
+                    "ScreenDetector",
+                    "Detected",
+                    ("screen", screen),
+                    ("template", templateName),
+                    ("conf", match.Confidence),
+                    ("bounds", $"{match.Bounds.X},{match.Bounds.Y},{match.Bounds.Width}x{match.Bounds.Height}"));
                 return new ScreenDetectionResult(screen, match.Confidence, match.Bounds);
+            }
+
+            if (match.Confidence > bestMissScore)
+            {
+                bestMissScore = match.Confidence;
+                bestMissTemplate = templateName;
             }
         }
 
+        ClaraLog.Warn(
+            "ScreenDetector",
+            "DetectUnknown",
+            ("bestCandidate", bestMissTemplate),
+            ("bestScore", bestMissScore),
+            ("threshold", _threshold),
+            ("frameSize", $"{frame.Cols}x{frame.Rows}"));
         return new ScreenDetectionResult(GameScreen.Unknown, 0.0, default);
     }
 

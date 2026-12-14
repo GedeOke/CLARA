@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Clara.Core.Logging;
 
 namespace Clara.Core.Updating;
 
@@ -46,6 +47,7 @@ public sealed class GitHubReleaseUpdater
         }
 
         var endpoint = $"https://api.github.com/repos/{repository.Trim()}/releases/latest";
+        ClaraLog.Info("AutoUpdater", "CheckStart", ("repo", repository), ("current", current), ("url", endpoint));
 
         try
         {
@@ -62,6 +64,7 @@ public sealed class GitHubReleaseUpdater
 
             if (!response.IsSuccessStatusCode)
             {
+                ClaraLog.Warn("AutoUpdater", "CheckHttpStatus", ("statusCode", (int)response.StatusCode));
                 return new UpdateCheckResult(
                     false,
                     current,
@@ -88,12 +91,14 @@ public sealed class GitHubReleaseUpdater
 
             if (latest <= current)
             {
+                ClaraLog.Info("AutoUpdater", "UpToDate", ("current", current), ("latest", latest));
                 return new UpdateCheckResult(false, current, null, $"Up to date (v{current}).");
             }
 
             var asset = SelectWindowsX64ZipAsset(root);
             if (asset is null)
             {
+                ClaraLog.Warn("AutoUpdater", "MissingWinX64Asset", ("latest", latest));
                 return new UpdateCheckResult(
                     false,
                     current,
@@ -117,10 +122,20 @@ public sealed class GitHubReleaseUpdater
                 releaseUrl,
                 notes);
 
+            ClaraLog.Info(
+                "AutoUpdater",
+                "UpdateAvailable",
+                ("current", current),
+                ("latest", latest),
+                ("asset", asset.Value.Name),
+                ("bytes", asset.Value.Size),
+                ("hasSha256", !string.IsNullOrEmpty(asset.Value.Sha256Hex)));
+
             return new UpdateCheckResult(true, current, info, $"Update available: v{current} -> v{latest}.");
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
+            ClaraLog.Warn("AutoUpdater", "CheckSkipped", ("reason", ex.Message));
             return new UpdateCheckResult(false, current, null, $"Update check skipped: {ex.Message}");
         }
     }

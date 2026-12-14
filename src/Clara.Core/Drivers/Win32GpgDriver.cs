@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Clara.Core.Config;
 using Clara.Core.Humanizer;
+using Clara.Core.Logging;
 using Clara.Core.Primitives;
 using OpenCvSharp;
 
@@ -33,28 +34,42 @@ public sealed class Win32GpgDriver : IDeviceDriver
 
         try
         {
-            Win32Native.SetProcessDpiAwarenessContext(Win32Native.DpiAwarenessContextPerMonitorAwareV2);
+            var ok = Win32Native.SetProcessDpiAwarenessContext(Win32Native.DpiAwarenessContextPerMonitorAwareV2);
+            ClaraLog.Debug("Win32GpgDriver", "DpiAwareness", ("perMonitorV2Set", ok));
         }
-        catch
+        catch (Exception ex)
         {
-            // Process DPI context may already be locked by the host runner.
+            ClaraLog.Debug("Win32GpgDriver", "DpiAwarenessLocked", ("reason", ex.Message));
         }
     }
 
     public GameWindowInfo FindWindowOrThrow()
     {
-        var info = TryFindWindow(_config.WindowTitle);
+        var info = TryFindWindow(_config.WindowTitle, out var visibleTitlesSample);
         if (info is null)
         {
-            throw new InvalidOperationException(
+            var ex = new InvalidOperationException(
                 $"Window containing '{_config.WindowTitle}' not found. Open Clash of Clans on Google Play Games PC in windowed mode.");
+            ClaraLog.Error(
+                "Win32GpgDriver",
+                "WindowNotFound",
+                ex,
+                ("expectedTitle", _config.WindowTitle),
+                ("visibleWindowsSample", string.Join("; ", visibleTitlesSample)));
+            throw ex;
         }
 
         return info.Value;
     }
 
-    public static GameWindowInfo? TryFindWindow(string titleSubstring)
+    public static GameWindowInfo? TryFindWindow(string titleSubstring) =>
+        TryFindWindow(titleSubstring, out _);
+
+    public static GameWindowInfo? TryFindWindow(string titleSubstring, out List<string> visibleTitlesSample)
     {
+        var sample = new List<string>();
+        visibleTitlesSample = sample;
+
         if (!OperatingSystem.IsWindows())
         {
             return null;
@@ -79,6 +94,11 @@ public sealed class Win32GpgDriver : IDeviceDriver
             Win32Native.GetWindowText(hWnd, sb, sb.Capacity);
             var title = sb.ToString();
 
+            if (sample.Count < 12 && !string.IsNullOrWhiteSpace(title))
+            {
+                sample.Add(title);
+            }
+
             if (!title.Contains(titleSubstring, StringComparison.OrdinalIgnoreCase))
             {
                 return true;
@@ -87,6 +107,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
             if (Win32Native.IsIconic(hWnd))
             {
                 Win32Native.ShowWindow(hWnd, Win32Native.SwRestore);
+                ClaraLog.Info("Win32GpgDriver", "WindowRestoredFromMinimized", ("title", title));
             }
 
             if (!TryGetClientScreenBounds(hWnd, out var bounds) || bounds.Width < 320 || bounds.Height < 240)
@@ -97,6 +118,19 @@ public sealed class Win32GpgDriver : IDeviceDriver
             matched = new GameWindowInfo(hWnd, title, bounds);
             return false;
         }, nint.Zero);
+
+        if (matched is { } m)
+        {
+            ClaraLog.Debug(
+                "Win32GpgDriver",
+                "WindowMatched",
+                ("hwnd", $"0x{m.Handle:X}"),
+                ("title", m.Title),
+                ("clientX", m.ClientScreenBounds.X),
+                ("clientY", m.ClientScreenBounds.Y),
+                ("clientW", m.ClientScreenBounds.Width),
+                ("clientH", m.ClientScreenBounds.Height));
+        }
 
         return matched;
     }
@@ -142,9 +176,12 @@ public sealed class Win32GpgDriver : IDeviceDriver
             Cv2.CvtColor(rawBgra, bgr, ColorConversionCodes.BGRA2BGR);
 
             // Hardware-accelerated surfaces occasionally render black on PrintWindow; fallback to desktop BitBlt.
+            var captureMethod = "PrintWindow";
             var mean = Cv2.Mean(bgr);
-            if ((mean.Val0 + mean.Val1 + mean.Val2) < 3.0)
+            var meanSum = mean.Val0 + mean.Val1 + mean.Val2;
+            if (meanSum < 3.0)
             {
+                captureMethod = "BitBltFallback";
                 Win32Native.SetForegroundWindow(window.Handle);
                 Win32Native.BitBlt(
                     memDc,
@@ -157,7 +194,17 @@ public sealed class Win32GpgDriver : IDeviceDriver
                     window.ClientScreenBounds.Y,
                     Win32Native.SrcCopy);
                 Cv2.CvtColor(rawBgra, bgr, ColorConversionCodes.BGRA2BGR);
+                mean = Cv2.Mean(bgr);
+                meanSum = mean.Val0 + mean.Val1 + mean.Val2;
             }
+
+            ClaraLog.Debug(
+                "Win32GpgDriver",
+                "CaptureFrame",
+                ("method", captureMethod),
+                ("clientW", width),
+                ("clientH", height),
+                ("meanBgrSum", meanSum));
 
             if (width == _config.CanonicalWidth && height == _config.CanonicalHeight)
             {
@@ -215,6 +262,14 @@ public sealed class Win32GpgDriver : IDeviceDriver
         SendMouseFlags(Win32Native.MouseEventFLeftDown);
         await Task.Delay(_humanizer.NextDelayMs(42, 88), cancellationToken);
         SendMouseFlags(Win32Native.MouseEventFLeftUp);
+
+        ClaraLog.Debug(
+            "Win32GpgDriver",
+            "Tap",
+            ("normX", canonicalPoint.X),
+            ("normY", canonicalPoint.Y),
+            ("screenX", screenPoint.X),
+            ("screenY", screenPoint.Y));
     }
 
     public async Task SwipeAsync(
@@ -253,6 +308,12 @@ public sealed class Win32GpgDriver : IDeviceDriver
         }
 
         SendMouseFlags(Win32Native.MouseEventFLeftUp);
+        ClaraLog.Debug(
+            "Win32GpgDriver",
+            "Swipe",
+            ("from", $"{fromCanonical.X},{fromCanonical.Y}"),
+            ("to", $"{toCanonical.X},{toCanonical.Y}"),
+            ("durationMs", durationMs));
     }
 
     public async Task ZoomOutAsync(CancellationToken cancellationToken = default)
@@ -274,6 +335,8 @@ public sealed class Win32GpgDriver : IDeviceDriver
             SendMouseFlags(Win32Native.MouseEventFWheel, wheelDelta: -120);
             await Task.Delay(_humanizer.NextDelayMs(35, 65), cancellationToken);
         }
+
+        ClaraLog.Debug("Win32GpgDriver", "ZoomOut", ("screenX", center.X), ("screenY", center.Y), ("ticks", 6));
     }
 
     public async Task SendEscapeAsync(CancellationToken cancellationToken = default)
@@ -305,6 +368,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
 
         Win32Native.Input[] inputs = [down, up];
         Win32Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Win32Native.Input>());
+        ClaraLog.Info("Win32GpgDriver", "SendEscape", ("hwnd", $"0x{window.Handle:X}"));
     }
 
     public Task DelayAsync(int milliseconds, CancellationToken cancellationToken = default) =>

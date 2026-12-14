@@ -1,3 +1,5 @@
+using Clara.Core.Logging;
+
 namespace Clara.Core.Drivers;
 
 public sealed class Win32HotkeyMonitor : IDisposable
@@ -59,9 +61,11 @@ public sealed class Win32HotkeyMonitor : IDisposable
             Win32Native.ModNoRepeat,
             Win32Native.VkF10);
         _ready.Set();
+        ClaraLog.Info("HotkeyMonitor", "RegisterF10", ("registered", _registered), ("threadId", _threadId));
 
         if (!_registered)
         {
+            ClaraLog.Warn("HotkeyMonitor", "RegisterF10Failed", ("hint", "Another process may hold global F10; Ctrl+C remains active"));
             return;
         }
 
@@ -71,6 +75,7 @@ public sealed class Win32HotkeyMonitor : IDisposable
             {
                 if (msg.Message == Win32Native.WmHotkey && (int)msg.WParam == HotkeyId)
                 {
+                    ClaraLog.Warn("HotkeyMonitor", "F10Triggered", ("action", "Cancelling farming loop"));
                     _onTriggered();
                 }
             }

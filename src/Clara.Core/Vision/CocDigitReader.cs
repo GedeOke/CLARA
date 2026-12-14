@@ -1,4 +1,5 @@
 using System.Text;
+using Clara.Core.Logging;
 using OpenCvSharp;
 
 namespace Clara.Core.Vision;
@@ -16,30 +17,42 @@ public sealed class CocDigitReader : IDisposable
     public CocDigitReader(string? digitsDirectory = null)
     {
         LoadDefaultGlyphs();
+        var customLoaded = 0;
 
         if (!string.IsNullOrWhiteSpace(digitsDirectory) && Directory.Exists(digitsDirectory))
         {
-            LoadCustomGlyphOverrides(digitsDirectory);
+            customLoaded = LoadCustomGlyphOverrides(digitsDirectory);
         }
+
+        ClaraLog.Debug(
+            "CocDigitReader",
+            "Initialized",
+            ("digitsDir", digitsDirectory ?? "built-in"),
+            ("totalGlyphs", _glyphTemplates.Count),
+            ("customOverrides", customLoaded));
     }
 
     public long ReadNumber(Mat bgrRoi)
     {
-        var text = ReadTokens(bgrRoi, allowSlash: false);
+        var text = ReadTokens(bgrRoi, allowSlash: false, out var boxCount);
         if (text.Length == 0)
         {
+            ClaraLog.Debug("CocDigitReader", "ReadNumberEmpty", ("boxes", boxCount), ("roi", $"{bgrRoi.Cols}x{bgrRoi.Rows}"));
             return 0L;
         }
 
-        return long.TryParse(text, out var value) ? value : 0L;
+        var parsed = long.TryParse(text, out var value) ? value : 0L;
+        ClaraLog.Debug("CocDigitReader", "ReadNumber", ("tokens", text), ("value", parsed), ("boxes", boxCount));
+        return parsed;
     }
 
     public BuilderCounterReading? ReadBuilderCounter(Mat bgrRoi)
     {
-        var text = ReadTokens(bgrRoi, allowSlash: true);
+        var text = ReadTokens(bgrRoi, allowSlash: true, out var boxCount);
         var slashIndex = text.IndexOf('/');
         if (slashIndex <= 0 || slashIndex >= text.Length - 1)
         {
+            ClaraLog.Debug("CocDigitReader", "ReadBuildersUnreadable", ("tokens", text), ("boxes", boxCount));
             return null;
         }
 
@@ -52,6 +65,7 @@ public sealed class CocDigitReader : IDisposable
             free >= 0 &&
             free <= total)
         {
+            ClaraLog.Debug("CocDigitReader", "ReadBuilders", ("free", free), ("total", total));
             return new BuilderCounterReading(free, total);
         }
 
@@ -114,8 +128,9 @@ public sealed class CocDigitReader : IDisposable
         _disposed = true;
     }
 
-    private string ReadTokens(Mat bgrRoi, bool allowSlash)
+    private string ReadTokens(Mat bgrRoi, bool allowSlash, out int segmentedBoxes)
     {
+        segmentedBoxes = 0;
         if (bgrRoi.Empty())
         {
             return string.Empty;
@@ -123,6 +138,7 @@ public sealed class CocDigitReader : IDisposable
 
         using var whiteMask = ExtractWhiteGlyphMask(bgrRoi);
         var boxes = SegmentGlyphBoxes(whiteMask);
+        segmentedBoxes = boxes.Count;
         if (boxes.Count == 0)
         {
             return string.Empty;
@@ -295,27 +311,36 @@ public sealed class CocDigitReader : IDisposable
         }
     }
 
-    private void LoadCustomGlyphOverrides(string digitsDirectory)
+    private int LoadCustomGlyphOverrides(string digitsDirectory)
     {
+        var loadedCount = 0;
         for (var digit = 0; digit <= 9; digit++)
         {
-            TryOverrideGlyph((char)('0' + digit), Path.Combine(digitsDirectory, $"{digit}.png"));
+            if (TryOverrideGlyph((char)('0' + digit), Path.Combine(digitsDirectory, $"{digit}.png")))
+            {
+                loadedCount++;
+            }
         }
 
-        TryOverrideGlyph('/', Path.Combine(digitsDirectory, "slash.png"));
+        if (TryOverrideGlyph('/', Path.Combine(digitsDirectory, "slash.png")))
+        {
+            loadedCount++;
+        }
+
+        return loadedCount;
     }
 
-    private void TryOverrideGlyph(char symbol, string filePath)
+    private bool TryOverrideGlyph(char symbol, string filePath)
     {
         if (!File.Exists(filePath))
         {
-            return;
+            return false;
         }
 
         using var loaded = Cv2.ImRead(filePath, ImreadModes.Color);
         if (loaded.Empty())
         {
-            return;
+            return false;
         }
 
         using var mask = ExtractWhiteGlyphMask(loaded);
@@ -328,5 +353,6 @@ public sealed class CocDigitReader : IDisposable
         }
 
         _glyphTemplates[symbol] = NormalizeBinaryGlyph(sourceCrop);
+        return true;
     }
 }
