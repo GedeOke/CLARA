@@ -13,6 +13,7 @@ public sealed class CocDigitReader : IDisposable
 
     private readonly Dictionary<char, Mat> _glyphTemplates = new();
     private readonly Dictionary<char, Mat> _hudVariants = new();
+    private readonly Dictionary<char, List<Mat>> _enemyVariants = new();
     private bool _disposed;
 
     public CocDigitReader(string? digitsDirectory = null)
@@ -40,15 +41,26 @@ public sealed class CocDigitReader : IDisposable
         var visible = enemy
             ? screen is GameScreen.EnemyBaseScout or GameScreen.ActiveCombat
             : screen == GameScreen.HomeVillage;
-        return visible ? Inspect(crop, tinted) : new("unavailable", null, 0, 0);
+        return visible ? Inspect(crop, tinted, enemy) : new("unavailable", null, 0, 0);
     }
 
-    public Inspection Inspect(Mat crop, bool tinted = false)
+    public Inspection Inspect(Mat crop, bool tinted = false, bool enemy = false)
     {
         if (crop.Empty()) return new("missing", null, 0, 0);
         using var mask = ExtractWhiteGlyphMask(crop, tinted);
         var boxes = SegmentGlyphBoxes(mask);
         if (boxes.Count == 0) return new("missing", null, 0, 0);
+        if (enemy && _enemyVariants.Count > 0)
+        {
+            // Loot is left-aligned. Stop before detached scenery beyond the last group.
+            // The spaces between thousands are narrower than one digit height.
+            for (var i = 1; i < boxes.Count; i++)
+            {
+                if (boxes[i].X - boxes[i - 1].Right <= boxes[i - 1].Height) continue;
+                boxes.RemoveRange(i, boxes.Count - i);
+                break;
+            }
+        }
         var text = new StringBuilder();
         var minimum = 1.0;
         foreach (var box in boxes)
@@ -58,7 +70,7 @@ public sealed class CocDigitReader : IDisposable
             using var glyph = new Mat(mask, box);
             using var normalized = NormalizeBinaryGlyph(glyph);
             var best = _glyphTemplates.Where(g => char.IsAsciiDigit(g.Key))
-                .Select(g => (Digit: g.Key, Score: Score(normalized, g.Key, g.Value)))
+                .Select(g => (Digit: g.Key, Score: Score(normalized, g.Key, g.Value, enemy)))
                 .OrderByDescending(g => g.Score).Take(2).ToArray();
             minimum = Math.Min(minimum, best[0].Score);
             if (minimum < 0.5 || best[0].Score - best[1].Score < 0.05)
@@ -165,6 +177,9 @@ public sealed class CocDigitReader : IDisposable
         _glyphTemplates.Clear();
         foreach (var variant in _hudVariants.Values) variant.Dispose();
         _hudVariants.Clear();
+        foreach (var variants in _enemyVariants.Values)
+            foreach (var glyph in variants) glyph.Dispose();
+        _enemyVariants.Clear();
         _disposed = true;
     }
 
@@ -222,9 +237,15 @@ public sealed class CocDigitReader : IDisposable
         return bestScore >= 0.32 ? bestChar : null;
     }
 
-    private double Score(Mat glyph, char symbol, Mat template)
+    private double Score(Mat glyph, char symbol, Mat template, bool enemy = false)
     {
         var score = ComputeBinaryIoU(glyph, template);
+        if (enemy && _enemyVariants.TryGetValue(symbol, out var variants))
+        {
+            foreach (var candidate in variants)
+                score = Math.Max(score, ComputeBinaryIoU(glyph, candidate));
+            return score;
+        }
         return _hudVariants.TryGetValue(symbol, out var variant)
             ? Math.Max(score, ComputeBinaryIoU(glyph, variant)) : score;
     }
@@ -373,6 +394,18 @@ public sealed class CocDigitReader : IDisposable
         var loadedCount = 0;
         for (var digit = 0; digit <= 9; digit++)
         {
+            var stripPath = Path.Combine(digitsDirectory, "enemy", $"{digit}.png");
+            if (File.Exists(stripPath))
+            {
+                using var strip = Cv2.ImRead(stripPath, ImreadModes.Grayscale);
+                if (strip.Height == GlyphHeight && strip.Width % GlyphWidth == 0)
+                {
+                    var variants = new List<Mat>();
+                    for (var x = 0; x < strip.Width; x += GlyphWidth)
+                        variants.Add(new Mat(strip, new Rect(x, 0, GlyphWidth, GlyphHeight)));
+                    _enemyVariants[(char)('0' + digit)] = variants;
+                }
+            }
             // ExportSegmentedGlyphs already normalized these binary masks.
             var path = Path.Combine(digitsDirectory, $"{digit}.hud.png");
             if (File.Exists(path))

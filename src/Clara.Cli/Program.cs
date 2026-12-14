@@ -622,9 +622,9 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                             lastReport.Outcome,
                             Markup.Escape(lastReport.Detail));
 
-                        if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                        if (lastReport.StopRun || (settings.MaxSteps > 0 && step >= settings.MaxSteps))
                         {
-                            ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
+                            ClaraLog.Info("RunCommand", lastReport.StopRun ? "CounterReadStop" : "ReachedMaxSteps", ("steps", step));
                             break;
                         }
                     }
@@ -642,9 +642,9 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                                 liveCtx.UpdateTarget(BuildDashboardTable(engine, lastReport, step));
                                 liveCtx.Refresh();
 
-                                if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                                if (lastReport.StopRun || (settings.MaxSteps > 0 && step >= settings.MaxSteps))
                                 {
-                                    ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
+                                    ClaraLog.Info("RunCommand", lastReport.StopRun ? "CounterReadStop" : "ReachedMaxSteps", ("steps", step));
                                     break;
                                 }
                             }
@@ -657,7 +657,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 AnsiConsole.MarkupLine("[yellow]CLARA stopped by user interrupt (F10 / Ctrl+C).[/]");
             }
 
-            return 0;
+            return lastReport.StopRun ? 3 : 0;
         }
         finally
         {

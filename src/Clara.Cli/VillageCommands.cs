@@ -14,7 +14,7 @@ public static class VillageCommands
         cfg.AddCommand<EvaluateCommand>("evaluate").WithDescription("Compare estimated and observed upgrade starts.");
         cfg.AddCommand<ImportCommand>("import").WithDescription("Import a saved village export.");
         cfg.AddCommand<SnapshotCommand>("snapshot").WithDescription("View or confirm an inventory snapshot.");
-        cfg.AddCommand<InspectCommand>("inspect").WithDescription("Read resource candidates from a saved screenshot.");
+        cfg.AddCommand<InspectCommand>("inspect").WithDescription("Read village resources or enemy loot from a saved screenshot.");
         cfg.AddCommand<HistoryCommand>("history").WithDescription("Read a village's saved forecasts.");
         cfg.AddCommand<ExplainCommand>("explain").WithDescription("Show a frozen forecast and its inputs.");
         cfg.AddCommand<ForgetCommand>("forget").WithDescription("Delete a village locally with explicit confirmation.");
@@ -168,21 +168,29 @@ public class InspectCommand : Command<InspectSettings>
         using var reader = new CocDigitReader(settings.Digits ?? ClaraRuntime.ResolvePath("assets/digits"));
         if (settings.Crop) return VillageCommands.Print(reader.Inspect(image));
         if (image.Width * 9 != image.Height * 16)
-            throw new InvalidDataException("Expected a 16:9 Home Village screenshot or use --crop for one counter.");
+            throw new InvalidDataException("Expected a 16:9 game screenshot or use --crop for one counter.");
         using var frame = new Mat();
         Cv2.Resize(image, frame, new Size(1280,720));
         var layout = new RoiLayoutConfig();
         using var detector = new ScreenDetector(ClaraRuntime.ResolvePath("assets/templates"));
         var screen = detector.Detect(frame).Screen;
-        object Read(Rect2D area)
+        object Read(Rect2D area, bool enemy = false, bool tinted = false)
         {
             using var crop = new Mat(frame, new Rect(area.X, area.Y, area.Width, area.Height));
-            return new { area, reading = reader.InspectCounter(crop, screen, false) };
+            return new { area, reading = reader.InspectCounter(crop, screen, enemy, tinted) };
         }
         var area = layout.VillageBuilderCount;
         using var builderCrop = new Mat(frame, new Rect(area.X, area.Y, area.Width, area.Height));
         var builders = screen == GameScreen.HomeVillage ? reader.ReadBuilderCounter(builderCrop) : null;
-        return VillageCommands.Print(new { reader = "glyph-iou-v2", builders, screen = screen.ToString(), gold = Read(layout.VillageGold),
+        var enemyLoot = screen is GameScreen.EnemyBaseScout or GameScreen.ActiveCombat
+            ? new
+            {
+                gold = Read(layout.EnemyGold, true, true),
+                elixir = Read(layout.EnemyElixir, true, true),
+                dark = Read(layout.EnemyDarkElixir, true)
+            }
+            : null;
+        return VillageCommands.Print(new { reader = "glyph-iou-v3", enemyLoot, builders, screen = screen.ToString(), gold = Read(layout.VillageGold),
             elixir = Read(layout.VillageElixir), dark = Read(layout.VillageDarkElixir) });
     }
 }

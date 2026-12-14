@@ -26,6 +26,7 @@ public static class ScreenTemplateNames
     public const string DisconnectPopup = "disconnect_popup.png";
     public const string MaintenancePopup = "maintenance_popup.png";
     public const string UnderAttackPopup = "under_attack_popup.png";
+    public const string VictoryRewardBanner = "victory_reward_banner.png";
     public const string PickRewardBanner = "pick_reward_banner.png";
     public const string ReturnHomeButton = "return_home_btn.png";
     public const string NextBaseButton = "next_base_btn.png";
@@ -163,6 +164,7 @@ public sealed class ScreenDetector : IDisposable
             (ScreenTemplateNames.MaintenancePopup, GameScreen.MaintenancePopup),
             (ScreenTemplateNames.UnderAttackPopup, GameScreen.UnderAttackPopup),
             (ScreenTemplateNames.PickRewardBanner, GameScreen.PickRewardPopup),
+            (ScreenTemplateNames.VictoryRewardBanner, GameScreen.PickRewardPopup),
             (ScreenTemplateNames.ReturnHomeButton, GameScreen.BattleEndSummary),
             (ScreenTemplateNames.NextBaseButton, GameScreen.EnemyBaseScout),
             (ScreenTemplateNames.SurrenderButton, GameScreen.ActiveCombat),

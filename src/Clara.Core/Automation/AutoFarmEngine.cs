@@ -37,12 +37,17 @@ public enum EngineStepOutcome
 public readonly record struct EngineStepReport(
     EngineStepOutcome Outcome,
     GameScreen DetectedScreen,
-    string Detail);
+    string Detail,
+    bool StopRun = false);
 
 public sealed class AutoFarmEngine
 {
     private const int CombatPollIntervalSeconds = 2;
     private const int MaxCloudWaitSteps = 25;
+    private const int MaxCounterRetries = 3;
+    private int _readFailures;
+    private GameScreen _failureScreen;
+    private EnemyLoot? _lastValidLoot;
 
     private readonly BotConfig _config;
     private readonly IDeviceDriver _driver;
@@ -203,6 +208,7 @@ public sealed class AutoFarmEngine
         if (ReadVillageResources(frame) is not { } resources)
             return await WaitForCountersAsync(detection.Screen, ct);
 
+        _readFailures = 0;
         await CollectResourceBubblesAsync(frame, ct);
 
 
@@ -655,6 +661,7 @@ public sealed class AutoFarmEngine
     {
         if (ReadEnemyLoot(frame) is not { } enemyLoot)
             return await WaitForCountersAsync(detection.Screen, ct);
+        _readFailures = 0;
         var decision = LootEvaluator.Evaluate(enemyLoot, _currentNextCount, _config.LootFilter);
         ClaraLog.Info(
             "LootEvaluator",
@@ -691,6 +698,7 @@ public sealed class AutoFarmEngine
 
         _currentNextCount = 0;
         _activeRaidInitialLoot = enemyLoot;
+        _lastValidLoot = enemyLoot;
         _lastObservedRemainingLoot = enemyLoot.CombinedGoldElixir;
         _stalledCombatChecks = 0;
         _combatStartedAt = now;
@@ -962,16 +970,20 @@ public sealed class AutoFarmEngine
         // Guard against stray EndBattle detection during matchmaking cloud fade-in before any troops have been deployed.
         if (_activeRaidInitialLoot is null)
         {
-            ClaraLog.Debug("AutoFarmEngine", "IgnoredPreDeployCombatScreen");
-            await _driver.DelayAsync(_humanizer.NextDelayMs(700, 1100), ct);
-            return new EngineStepReport(
-                EngineStepOutcome.UnknownScreenWaiting,
-                GameScreen.Unknown,
-                "Waiting for matchmaking screen to finish loading.");
+            return await WaitForCountersAsync(detection.Screen, ct);
         }
 
-        if (ReadEnemyLoot(frame) is not { } remaining)
-            return await WaitForCountersAsync(detection.Screen, ct);
+        var timedOut = (now - _combatStartedAt).TotalSeconds >= _config.Combat.MaxBattleDurationSeconds;
+        var reading = ReadEnemyLoot(frame);
+        if (reading == null && !timedOut)
+        {
+            // Missing observations do not count as a stall. The wall clock still advances.
+            await _driver.DelayAsync(CombatPollIntervalSeconds * 1000, ct);
+            return new EngineStepReport(EngineStepOutcome.MonitoringCombat, detection.Screen,
+                "No reliable loot reading. Monitoring until the battle deadline.");
+        }
+        var remaining = reading ?? _lastValidLoot ?? _activeRaidInitialLoot.Value;
+        _lastValidLoot = remaining;
         var remainingCombined = remaining.CombinedGoldElixir;
 
         if (remainingCombined < _lastObservedRemainingLoot)
@@ -985,8 +997,6 @@ public sealed class AutoFarmEngine
         }
 
         var requiredStallChecks = Math.Max(1, _config.Combat.EarlyEndBattleIdleSeconds / CombatPollIntervalSeconds);
-        var timedOut = (now - _combatStartedAt).TotalSeconds >= _config.Combat.MaxBattleDurationSeconds;
-
         if (remainingCombined == 0 || _stalledCombatChecks >= requiredStallChecks || timedOut)
         {
             CreditLootDelta(remaining);
@@ -1010,7 +1020,9 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> HandleBattleEndSummaryAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
-        CreditLootDelta(new EnemyLoot(0, 0, 0));
+        if (_lastValidLoot is { } last && _activeRaidInitialLoot.HasValue)
+            CreditLootDelta(last);
+        _readFailures = 0;
         await TapInsideAsync(detection.MatchedBounds, ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(1000, 1600), ct);
 
@@ -1085,6 +1097,22 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> WaitForCountersAsync(GameScreen screen, CancellationToken ct)
     {
+        if (_failureScreen != screen) _readFailures = 0;
+        _failureScreen = screen;
+        if (++_readFailures >= MaxCounterRetries)
+        {
+            _readFailures = 0;
+            if (screen == GameScreen.EnemyBaseScout)
+            {
+                _currentNextCount = 0;
+                await TapInsideAsync(_config.Rois.EndBattleButton, ct);
+                await _driver.DelayAsync(900, ct);
+                return new EngineStepReport(EngineStepOutcome.AbortedMatchmaking, screen,
+                    "Loot unreadable after three checks. Ending scout and stopping before another search.", true);
+            }
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting, screen,
+                "No reliable counters or deployment context after three checks. Stopping.", true);
+        }
         await _driver.DelayAsync(800, ct);
         return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting, screen, "Waiting for readable HUD counters.");
     }
@@ -1110,9 +1138,9 @@ public sealed class AutoFarmEngine
         using var elixirMat = CropSafe(frame, _config.Rois.EnemyElixir);
         using var darkMat = CropSafe(frame, _config.Rois.EnemyDarkElixir);
 
-        if (_digitReader.Inspect(goldMat, tinted: true).Value is not long gold ||
-            _digitReader.Inspect(elixirMat, tinted: true).Value is not long elixir ||
-            _digitReader.Inspect(darkMat).Value is not long dark)
+        if (_digitReader.Inspect(goldMat, tinted: true, enemy: true).Value is not long gold ||
+            _digitReader.Inspect(elixirMat, tinted: true, enemy: true).Value is not long elixir ||
+            _digitReader.Inspect(darkMat, enemy: true).Value is not long dark)
             return null;
         return new EnemyLoot(gold, elixir, dark);
     }

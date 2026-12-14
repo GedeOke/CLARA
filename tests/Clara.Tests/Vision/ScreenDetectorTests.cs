@@ -21,6 +21,20 @@ public sealed class ScreenDetectorTests : IDisposable
     }
 
     [Fact]
+    public void VictoryRewardBannerTakesPrecedenceOverReturnHome()
+    {
+        using var banner = CreateDistinctMarker(6);
+        using var button = CreateDistinctMarker(3);
+        Cv2.ImWrite(Path.Combine(_tempTemplatesDir, "victory_reward_banner.png"), banner);
+        Cv2.ImWrite(Path.Combine(_tempTemplatesDir, ScreenTemplateNames.ReturnHomeButton), button);
+        using var detector = new ScreenDetector(_tempTemplatesDir);
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, Scalar.Black);
+        Stamp(frame, banner, 600, 214);
+        Stamp(frame, button, 600, 600);
+        Assert.Equal(GameScreen.PickRewardPopup, detector.Detect(frame).Screen);
+    }
+
+    [Fact]
     public void Detect_PrioritizesPopupOverVillageAndDistinguishesScoutFromActiveCombat()
     {
         using var attackBtn = CreateDistinctMarker(1);

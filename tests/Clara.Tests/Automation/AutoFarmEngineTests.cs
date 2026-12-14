@@ -477,6 +477,51 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(0, engine.Stats.BasesSkipped);
     }
 
+    [Fact]
+    public async Task RepeatedUnreadableScoutAbortsWithoutChargingForAnotherSearch()
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        for (int i = 0; i < 3; i++)
+            driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.NextBaseButton, 1100, 520)));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        for (int i = 0; i < 2; i++)
+            Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, (await engine.RunStepAsync()).Outcome);
+        Assert.Empty(driver.Taps);
+        var abort = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.AbortedMatchmaking, abort.Outcome);
+        Assert.True(abort.StopRun);
+        var tap = Assert.Single(driver.Taps);
+        Assert.True(config.Rois.EndBattleButton.Contains(tap));
+        Assert.Equal(0, engine.Stats.BasesSkipped);
+        Assert.Equal(0, engine.Stats.RaidsStarted);
+    }
+
+    [Fact]
+    public async Task CombatReadFailureCannotBypassTimeoutOrCreditAllAvailableLoot()
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildEnemyScoutFrame("900 000", "850 000", "6 200"));
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.EndBattleButton, 100, 560)));
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.ReturnHomeButton, 565, 608)));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var now = DateTimeOffset.UtcNow;
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17), now), () => now);
+        Assert.Equal(EngineStepOutcome.DeployedArmy, (await engine.RunStepAsync()).Outcome);
+        now = now.AddSeconds(config.Combat.MaxBattleDurationSeconds + 1);
+        Assert.Equal(EngineStepOutcome.SurrenderedEarlyForEfficiency, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.ReturnedHome, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(0, engine.Stats.TotalGoldLooted);
+        Assert.Equal(1, engine.Stats.RaidsCompleted);
+    }
+
     private BotConfig CreateTestConfig() => new()
     {
         TemplatesDirectory = _templatesDir,

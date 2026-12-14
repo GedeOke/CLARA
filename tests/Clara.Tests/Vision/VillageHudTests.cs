@@ -12,6 +12,7 @@ public class VillageHudTests
     [InlineData("gold", 17175366)]
     [InlineData("elixir", 11711536)]
     [InlineData("dark", 212107)]
+    [InlineData("dark-return", 217391)]
     public void ActualVillageHudMatchesBothReaders(string name, long expected)
     {
         using var crop = Crop(name);
