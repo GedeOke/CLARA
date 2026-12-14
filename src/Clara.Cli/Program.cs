@@ -608,24 +608,47 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
             try
             {
-                await AnsiConsole.Live(BuildDashboardTable(engine, lastReport, step))
-                    .AutoClear(false)
-                    .StartAsync(async liveCtx =>
+                if (Console.IsOutputRedirected)
+                {
+                    while (!cts.IsCancellationRequested)
                     {
-                        while (!cts.IsCancellationRequested)
-                        {
-                            lastReport = await engine.RunStepAsync(cts.Token);
-                            step++;
-                            liveCtx.UpdateTarget(BuildDashboardTable(engine, lastReport, step));
-                            liveCtx.Refresh();
+                        lastReport = await engine.RunStepAsync(cts.Token);
+                        step++;
+                        AnsiConsole.MarkupLine(
+                            "[grey]Step {0}[/] [yellow]{1}[/] -> [green]{2}[/]: {3}",
+                            step,
+                            lastReport.DetectedScreen,
+                            lastReport.Outcome,
+                            Markup.Escape(lastReport.Detail));
 
-                            if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
-                            {
-                                ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
-                                break;
-                            }
+                        if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                        {
+                            ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
+                            break;
                         }
-                    });
+                    }
+                }
+                else
+                {
+                    await AnsiConsole.Live(BuildDashboardTable(engine, lastReport, step))
+                        .AutoClear(false)
+                        .StartAsync(async liveCtx =>
+                        {
+                            while (!cts.IsCancellationRequested)
+                            {
+                                lastReport = await engine.RunStepAsync(cts.Token);
+                                step++;
+                                liveCtx.UpdateTarget(BuildDashboardTable(engine, lastReport, step));
+                                liveCtx.Refresh();
+
+                                if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                                {
+                                    ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
+                                    break;
+                                }
+                            }
+                        });
+                }
             }
             catch (OperationCanceledException)
             {

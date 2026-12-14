@@ -237,6 +237,9 @@ public sealed class AutoFarmEngine
             using var postWallFrame = _driver.CaptureFrame();
             if (await TryTapCurrencyConfirmAsync(postWallFrame, decision.Currency, ct))
             {
+                // Confirm the "Upgrade Wall to Level X?" dialog that opens after tapping the bottom-bar button.
+                await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+                await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
                 Stats.WallsUpgraded++;
                 await _driver.DelayAsync(_humanizer.NextDelayMs(450, 800), ct);
                 return new EngineStepReport(
@@ -254,6 +257,8 @@ public sealed class AutoFarmEngine
         {
             if (await TryTapCurrencyConfirmAsync(frame, decision.Currency, ct))
             {
+                await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+                await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
                 Stats.BuildingsUpgraded++;
                 await _driver.DelayAsync(_humanizer.NextDelayMs(500, 850), ct);
                 return new EngineStepReport(

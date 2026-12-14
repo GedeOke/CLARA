@@ -189,7 +189,12 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(EngineStepOutcome.CompletedWallDump, wallReport.Outcome);
         Assert.Equal(1, engine.Stats.WallsUpgraded);
         Assert.Equal(0, fakeDriver.EscapeCalls);
-        Assert.True(fakeDriver.Taps.Count >= 3);
+        Assert.Equal(4, fakeDriver.Taps.Count);
+
+        var confirmTap = fakeDriver.Taps[^1];
+        var confirmRoi = config.Rois.UpgradeConfirmButton;
+        Assert.InRange(confirmTap.X, confirmRoi.X, confirmRoi.X + confirmRoi.Width);
+        Assert.InRange(confirmTap.Y, confirmRoi.Y, confirmRoi.Y + confirmRoi.Height);
     }
 
     [Fact]
