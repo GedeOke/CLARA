@@ -426,10 +426,35 @@ public sealed class AutoFarmEngineTests : IDisposable
         var redBtn = new Rect2D(775, 588, 72, 44);
 
         Cv2.Rectangle(frame, new Rect(690, 600, 40, 18), new Scalar(250, 250, 250), -1);
-        Cv2.Rectangle(frame, new Rect(790, 600, 40, 18), new Scalar(60, 60, 235), -1);
+        Cv2.Rectangle(frame, new Rect(790, 600, 40, 18), new Scalar(102, 102, 245), -1);
 
         Assert.False(AutoFarmEngine.IsButtonCostUnaffordableRed(frame, whiteBtn));
         Assert.True(AutoFarmEngine.IsButtonCostUnaffordableRed(frame, redBtn));
+    }
+
+    [Fact]
+    public async Task RunStepAsync_PreDeployEndBattleDuringClouds_WaitsInsteadOfSurrendering()
+    {
+        var config = CreateTestConfig();
+        var fakeDriver = new ScriptedFakeDriver();
+        fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "900 000", elixir: "900 000", dark: "5 000"));
+
+        var now = new DateTimeOffset(2026, 12, 14, 17, 30, 0, TimeSpan.Zero);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(71)),
+            new SessionScheduler(config.Session, new Random(71), now),
+            () => now);
+
+        var report = await engine.RunStepAsync();
+
+        Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, report.Outcome);
+        Assert.Empty(fakeDriver.Taps);
     }
 
     private BotConfig CreateTestConfig() => new()

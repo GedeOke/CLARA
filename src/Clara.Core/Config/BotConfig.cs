@@ -170,6 +170,7 @@ public sealed record RoiLayoutConfig
     public Rect2D BuilderIconButton { get; init; } = new(1168, 608, 102, 102);
     public Rect2D BuilderMenuCloseButton { get; init; } = new(1248, 58, 22, 22);
     public Rect2D UpgradeConfirmButton { get; init; } = new(844, 606, 160, 62);
+    public Rect2D UpgradeModalCloseButton { get; init; } = new(1124, 74, 40, 40);
     public Rect2D PickRewardLeftCard { get; init; } = new(345, 280, 140, 200);
     public Rect2D PickRewardMiddleCard { get; init; } = new(610, 280, 140, 200);
     public Rect2D PickRewardRightCard { get; init; } = new(875, 280, 140, 200);

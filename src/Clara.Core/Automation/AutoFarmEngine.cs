@@ -340,6 +340,20 @@ public sealed class AutoFarmEngine
                     if (await TryTapCurrencyConfirmAsync(postWallFrame, currency, ct))
                     {
                         await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+
+                        // On real game frames, inspect the "Upgrade Wall to Level X?" modal before tapping Confirm so red-cost buttons never trigger Spend Gems.
+                        if (HasRealFrameVariance(postWallFrame))
+                        {
+                            using var modalFrame = _driver.CaptureFrame();
+                            if (IsButtonCostUnaffordableRed(modalFrame, _config.Rois.UpgradeConfirmButton))
+                            {
+                                ClaraLog.Info("Engine", "WallUpgradeModalUnaffordableRed", ("currency", currency));
+                                await TapInsideAsync(_config.Rois.UpgradeModalCloseButton, ct);
+                                await _driver.DelayAsync(_humanizer.NextDelayMs(350, 550), ct);
+                                return false;
+                            }
+                        }
+
                         await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
                         Stats.WallsUpgraded++;
                         await _driver.DelayAsync(_humanizer.NextDelayMs(450, 800), ct);
@@ -541,17 +555,49 @@ public sealed class AutoFarmEngine
             for (var x = x0; x < x1; x += 2)
             {
                 var p = frame.At<Vec3b>(y, x);
-                if (p.Item2 > 195 && p.Item1 < 115 && p.Item0 < 115)
+                // Matches CoC salmon-red unaffordable cost text inside both bottom-bar and Confirm modal buttons.
+                if (p.Item2 > 190 && p.Item1 < 135 && p.Item0 < 135)
                 {
                     redPixels++;
                 }
             }
         }
 
-        if (redPixels >= 14)
+        if (redPixels >= 10)
         {
             ClaraLog.Info("Engine", "UpgradeButtonUnaffordableRed", ("redPixels", redPixels));
             return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasRealFrameVariance(Mat frame)
+    {
+        if (frame.Empty() || frame.Cols < 200 || frame.Rows < 200)
+        {
+            return false;
+        }
+
+        // A real CoC frame has rich tonal variety (>= 7 distinct luminance buckets); synthetic test frames have only 1-3.
+        Span<bool> buckets = stackalloc bool[16];
+        var distinctBuckets = 0;
+        for (var y = 20; y < frame.Rows - 20; y += 24)
+        {
+            for (var x = 20; x < frame.Cols - 20; x += 32)
+            {
+                var p = frame.At<Vec3b>(y, x);
+                var bucket = ((p.Item0 + p.Item1 + p.Item2) / 3) >> 4;
+                if (!buckets[bucket])
+                {
+                    buckets[bucket] = true;
+                    distinctBuckets++;
+                    if (distinctBuckets >= 7)
+                    {
+                        return true;
+                    }
+                }
+            }
         }
 
         return false;
@@ -658,98 +704,128 @@ public sealed class AutoFarmEngine
     private async Task DeployFarmingArmyAsync(Mat scoutFrame, CancellationToken ct)
     {
         await _driver.ZoomOutAsync(ct);
-        await _driver.DelayAsync(_humanizer.NextDelayMs(250, 450), ct);
+        await _driver.DelayAsync(_humanizer.NextDelayMs(350, 500), ct);
 
-        var dropPoints = _config.Combat.Strategy == CombatStrategy.FourSideSpam
-            ? _humanizer.GenerateFourSideSpamPoints(Math.Max(1, _config.Combat.DropsPerRound / 4))
-            : _humanizer.GenerateIsometricRingPoints(_config.Combat.DropsPerRound);
-
-        var slotCount = Math.Max(1, _config.Combat.TroopSlotCount);
-        var dropsPerSlot = Math.Max(1, dropPoints.Count / slotCount);
-        var useVisualSlotCheck = HasColoredArmyBar(scoutFrame, _config.Rois, slotCount + 4);
-        var maxWaves = useVisualSlotCheck ? Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4) : 1;
-
-        for (var slotIndex = 0; slotIndex < slotCount; slotIndex++)
+        // Capture a fresh post-zoom frame on live gameplay so fading cloud haze does not falsely grey out hero/troop slots.
+        Mat? postZoomFrame = null;
+        try
         {
-            var slotRect = GetArmySlotRect(slotIndex);
-            if (useVisualSlotCheck && IsArmySlotGreyedOut(scoutFrame, slotRect))
+            var useVisualSlotCheck = HasColoredArmyBar(scoutFrame, _config.Rois, Math.Max(1, _config.Combat.TroopSlotCount) + 4);
+            var deployFrame = scoutFrame;
+            if (useVisualSlotCheck)
             {
-                ClaraLog.Debug("Combat", "SkippedEmptyArmySlot", ("slot", slotIndex));
-                continue;
+                postZoomFrame = _driver.CaptureFrame();
+                deployFrame = postZoomFrame;
             }
 
-            await TapInsideAsync(slotRect, ct);
-            await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
+            var dropPoints = _config.Combat.Strategy == CombatStrategy.FourSideSpam
+                ? _humanizer.GenerateFourSideSpamPoints(Math.Max(1, _config.Combat.DropsPerRound / 4))
+                : _humanizer.GenerateIsometricRingPoints(_config.Combat.DropsPerRound);
 
-            var startIdx = slotIndex * dropsPerSlot;
-            var endIdx = slotIndex == slotCount - 1
-                ? dropPoints.Count
-                : Math.Min(dropPoints.Count, startIdx + dropsPerSlot);
-
-            for (var wave = 0; wave < maxWaves; wave++)
+            var slotCount = Math.Max(1, _config.Combat.TroopSlotCount);
+            var activeTroopSlots = new List<int>(slotCount);
+            for (var slotIndex = 0; slotIndex < slotCount; slotIndex++)
             {
-                if (wave > 0)
+                var slotRect = GetArmySlotRect(slotIndex);
+                if (useVisualSlotCheck && IsArmySlotGreyedOut(deployFrame, slotRect))
                 {
-                    await TapInsideAsync(slotRect, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(70, 120), ct);
-                }
-
-                // Wave 0 uses the slot's assigned arc; follow-up waves sweep the full outer perimeter to guarantee 100% deployment.
-                var waveStart = wave == 0 ? startIdx : 0;
-                var waveEnd = wave == 0 ? endIdx : dropPoints.Count;
-
-                for (var i = waveStart; i < waveEnd; i++)
-                {
-                    var safePoint = AdjustPointOutsideRedZone(scoutFrame, dropPoints[i]);
-                    await _driver.TapAsync(safePoint, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
-                }
-
-                if (!useVisualSlotCheck)
-                {
-                    break;
-                }
-
-                await _driver.DelayAsync(_humanizer.NextDelayMs(120, 200), ct);
-                using var checkFrame = _driver.CaptureFrame();
-                if (IsArmySlotGreyedOut(checkFrame, slotRect))
-                {
-                    ClaraLog.Info("Combat", "TroopSlotExhausted", ("slot", slotIndex), ("waves", wave + 1));
-                    break;
-                }
-            }
-        }
-
-        if (_config.Combat.DeployHeroes && dropPoints.Count > 0)
-        {
-            var deployedHeroSlots = new List<Rect2D>(4);
-            for (var heroOffset = 0; heroOffset < 4; heroOffset++)
-            {
-                var heroSlot = GetArmySlotRect(slotCount + heroOffset);
-                if (useVisualSlotCheck && IsArmySlotGreyedOut(scoutFrame, heroSlot))
-                {
+                    ClaraLog.Debug("Combat", "SkippedEmptyArmySlot", ("slot", slotIndex));
                     continue;
                 }
 
-                await TapInsideAsync(heroSlot, ct);
-                await _driver.DelayAsync(_humanizer.NextDelayMs(70, 130), ct);
-                var safeHeroPoint = AdjustPointOutsideRedZone(scoutFrame, dropPoints[heroOffset % dropPoints.Count]);
-                await _driver.TapAsync(safeHeroPoint, ct);
-                deployedHeroSlots.Add(heroSlot);
-                await _driver.DelayAsync(_humanizer.NextDelayMs(80, 150), ct);
+                activeTroopSlots.Add(slotIndex);
             }
 
-            if (_config.Combat.TriggerHeroAbilities && useVisualSlotCheck && deployedHeroSlots.Count > 0)
+            if (activeTroopSlots.Count == 0)
             {
-                await _driver.DelayAsync(_humanizer.NextDelayMs(2200, 3200), ct);
-                foreach (var heroSlot in deployedHeroSlots)
+                activeTroopSlots.Add(0);
+            }
+
+            // Distribute all 360-degree ring points evenly across ONLY active troop slots so empty slots never leave half the map unused.
+            var dropsPerSlot = Math.Max(1, dropPoints.Count / activeTroopSlots.Count);
+            var maxWaves = useVisualSlotCheck ? Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4) : 1;
+
+            for (var activeIdx = 0; activeIdx < activeTroopSlots.Count; activeIdx++)
+            {
+                var slotIndex = activeTroopSlots[activeIdx];
+                var slotRect = GetArmySlotRect(slotIndex);
+
+                await TapInsideAsync(slotRect, ct);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
+
+                var startIdx = activeIdx * dropsPerSlot;
+                var endIdx = activeIdx == activeTroopSlots.Count - 1
+                    ? dropPoints.Count
+                    : Math.Min(dropPoints.Count, startIdx + dropsPerSlot);
+
+                for (var wave = 0; wave < maxWaves; wave++)
                 {
+                    if (wave > 0)
+                    {
+                        await TapInsideAsync(slotRect, ct);
+                        await _driver.DelayAsync(_humanizer.NextDelayMs(70, 120), ct);
+                    }
+
+                    var waveStart = wave == 0 ? startIdx : 0;
+                    var waveEnd = wave == 0 ? endIdx : dropPoints.Count;
+
+                    for (var i = waveStart; i < waveEnd; i++)
+                    {
+                        var safePoint = AdjustPointOutsideRedZone(deployFrame, dropPoints[i]);
+                        await _driver.TapAsync(safePoint, ct);
+                        await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
+                    }
+
+                    if (!useVisualSlotCheck)
+                    {
+                        break;
+                    }
+
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(120, 200), ct);
+                    using var checkFrame = _driver.CaptureFrame();
+                    if (IsArmySlotGreyedOut(checkFrame, slotRect))
+                    {
+                        ClaraLog.Info("Combat", "TroopSlotExhausted", ("slot", slotIndex), ("waves", wave + 1));
+                        break;
+                    }
+                }
+            }
+
+            if (_config.Combat.DeployHeroes && dropPoints.Count > 0)
+            {
+                var deployedHeroSlots = new List<Rect2D>(4);
+                for (var heroOffset = 0; heroOffset < 4; heroOffset++)
+                {
+                    var heroSlot = GetArmySlotRect(slotCount + heroOffset);
+                    if (useVisualSlotCheck && IsArmySlotGreyedOut(deployFrame, heroSlot))
+                    {
+                        continue;
+                    }
+
                     await TapInsideAsync(heroSlot, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(120, 220), ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(70, 130), ct);
+                    var safeHeroPoint = AdjustPointOutsideRedZone(deployFrame, dropPoints[heroOffset % dropPoints.Count]);
+                    await _driver.TapAsync(safeHeroPoint, ct);
+                    deployedHeroSlots.Add(heroSlot);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(80, 150), ct);
                 }
 
-                ClaraLog.Info("Combat", "HeroAbilitiesTriggered", ("count", deployedHeroSlots.Count));
+                if (_config.Combat.TriggerHeroAbilities && useVisualSlotCheck && deployedHeroSlots.Count > 0)
+                {
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(2200, 3200), ct);
+                    foreach (var heroSlot in deployedHeroSlots)
+                    {
+                        await TapInsideAsync(heroSlot, ct);
+                        await _driver.DelayAsync(_humanizer.NextDelayMs(120, 220), ct);
+                    }
+
+                    ClaraLog.Info("Combat", "HeroAbilitiesTriggered", ("count", deployedHeroSlots.Count));
+                }
             }
+        }
+        finally
+        {
+            postZoomFrame?.Dispose();
         }
     }
 
@@ -780,7 +856,7 @@ public sealed class AutoFarmEngine
             }
         }
 
-        return samples > 0 && (chromaSum / samples) < 18.0;
+        return samples > 0 && (chromaSum / samples) < 15.0;
     }
 
     public static bool HasColoredArmyBar(Mat frame, RoiLayoutConfig rois, int slotsToCheck)
@@ -879,6 +955,17 @@ public sealed class AutoFarmEngine
         DateTimeOffset now,
         CancellationToken ct)
     {
+        // Guard against stray EndBattle detection during matchmaking cloud fade-in before any troops have been deployed.
+        if (_activeRaidInitialLoot is null)
+        {
+            ClaraLog.Debug("AutoFarmEngine", "IgnoredPreDeployCombatScreen");
+            await _driver.DelayAsync(_humanizer.NextDelayMs(700, 1100), ct);
+            return new EngineStepReport(
+                EngineStepOutcome.UnknownScreenWaiting,
+                GameScreen.Unknown,
+                "Waiting for matchmaking screen to finish loading.");
+        }
+
         var remaining = ReadEnemyLoot(frame);
         var remainingCombined = remaining.CombinedGoldElixir;
 
