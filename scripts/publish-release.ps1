@@ -1,0 +1,92 @@
+param(
+    [switch]$PublishGitHub,
+    [switch]$SkipTests
+)
+
+$ErrorActionPreference = "Stop"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+Push-Location $repoRoot
+
+try {
+    $version = (Get-Content (Join-Path $repoRoot "VERSION") -Raw).Trim()
+    if ($version -notmatch '^\d+\.\d+\.\d+$') {
+        throw "Invalid SemVer '$version' in VERSION."
+    }
+
+    $tag = "v$version"
+    $releaseDir = Join-Path $repoRoot "releases\$tag"
+    $zipPath = Join-Path $repoRoot "releases\CLARA-$tag-win-x64.zip"
+
+    if (-not $SkipTests) {
+        Write-Host "Running test suite before packaging CLARA $tag..."
+        dotnet test Clara.sln -c Release --nologo
+        if ($LASTEXITCODE -ne 0) {
+            throw "Tests failed; aborting release packaging."
+        }
+    }
+
+    if (Test-Path $releaseDir) {
+        Remove-Item $releaseDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force $releaseDir | Out-Null
+
+    Write-Host "Publishing self-contained single-file win-x64 binary..."
+    dotnet publish src/Clara.Cli/Clara.Cli.csproj `
+        -c Release `
+        -r win-x64 `
+        --self-contained true `
+        -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:DebugType=none `
+        -o $releaseDir `
+        --nologo
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet publish failed."
+    }
+
+    New-Item -ItemType Directory -Force (Join-Path $releaseDir "config") | Out-Null
+    Copy-Item (Join-Path $repoRoot "config\appsettings.json") (Join-Path $releaseDir "config\appsettings.json") -Force
+    Copy-Item (Join-Path $repoRoot "assets") (Join-Path $releaseDir "assets") -Recurse -Force
+    Copy-Item (Join-Path $repoRoot "README.md") (Join-Path $releaseDir "README.md") -Force
+    Copy-Item (Join-Path $repoRoot "CHANGELOG.md") (Join-Path $releaseDir "CHANGELOG.md") -Force
+    Copy-Item (Join-Path $repoRoot "VERSION") (Join-Path $releaseDir "VERSION") -Force
+
+    if (Test-Path $zipPath) {
+        Remove-Item $zipPath -Force
+    }
+    Compress-Archive -Path (Join-Path $releaseDir "*") -DestinationPath $zipPath -CompressionLevel Optimal
+
+    Write-Host "Local release directory : $releaseDir"
+    Write-Host "Local release archive   : $zipPath"
+
+    if ($PublishGitHub) {
+        $existingTag = git tag -l $tag
+        if (-not $existingTag) {
+            git tag -a $tag -m "CLARA $tag"
+        }
+        git push origin main
+        git push origin $tag
+
+        $releaseExists = $false
+        gh release view $tag *> $null
+        if ($LASTEXITCODE -eq 0) {
+            $releaseExists = $true
+        }
+
+        if ($releaseExists) {
+            gh release upload $tag $zipPath --clobber
+        } else {
+            gh release create $tag $zipPath `
+                --title "CLARA $tag (Clash Loot & Automated Resource Assistant)" `
+                --notes "CLARA $tag Windows x64 standalone release for Google Play Games PC. Extract the archive and run clara.exe."
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw "GitHub release publish failed."
+        }
+
+        Write-Host "Published GitHub Release $tag."
+    }
+}
+finally {
+    Pop-Location
+}
