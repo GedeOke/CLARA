@@ -4,6 +4,10 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.4] - 2026-12-14
+
+### Fixed
+- [Hotfix] fix partial scout skips, reward confirmation and farming HUD readings
 ## [1.8.3] - 2026-12-14
 
 ### Fixed

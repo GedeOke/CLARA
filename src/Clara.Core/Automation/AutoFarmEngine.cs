@@ -180,6 +180,13 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> HandlePickRewardPopupAsync(CancellationToken ct)
     {
+        // The banner can appear a second before the cards. Recheck before tapping.
+        await _driver.DelayAsync(_humanizer.NextDelayMs(1100, 1400), ct);
+        using var ready = _driver.CaptureFrame();
+        if (_detector.Detect(ready).Screen != GameScreen.PickRewardPopup)
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting,
+                GameScreen.PickRewardPopup, "Reward screen changed before selection.");
+
         var cardRoi = _config.Combat.PickRewardCardIndex switch
         {
             0 => _config.Rois.PickRewardLeftCard,
@@ -188,13 +195,19 @@ public sealed class AutoFarmEngine
         };
 
         await TapInsideAsync(cardRoi, ct);
+        await _driver.DelayAsync(_humanizer.NextDelayMs(850, 1200), ct);
+        using var after = _driver.CaptureFrame();
+        var next = _detector.Detect(after).Screen;
+        if (next is not (GameScreen.ActiveCombat or GameScreen.BattleEndSummary or GameScreen.HomeVillage))
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting,
+                GameScreen.PickRewardPopup, "Reward selection not yet confirmed.");
+
         Stats.PopupsRecovered++;
-        await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
 
         return new EngineStepReport(
             EngineStepOutcome.RecoveredFromPopup,
             GameScreen.PickRewardPopup,
-            $"Claimed Pick a Reward card #{_config.Combat.PickRewardCardIndex}.");
+            $"Reward popup closed after selecting card index {_config.Combat.PickRewardCardIndex}.");
     }
 
     private async Task<EngineStepReport> HandleHomeVillageAsync(
@@ -677,10 +690,19 @@ public sealed class AutoFarmEngine
         var partial = gold == null || elixir == null || dark == null;
         if (partial)
         {
-            if (!LastCounterAttempt(detection.Screen) || decision.Kind != MatchDecisionKind.Attack ||
-                !(gold > 0 || elixir > 0 || dark > 0))
+            var canSkip = decision.Kind == MatchDecisionKind.NextBase &&
+                          (gold.HasValue && elixir.HasValue ||
+                           dark.HasValue && (gold.HasValue || elixir.HasValue));
+            if (!LastCounterAttempt(detection.Screen) || !(gold > 0 || elixir > 0 || dark > 0) ||
+                (decision.Kind != MatchDecisionKind.Attack && !canSkip))
                 return await WaitForCountersAsync(detection.Screen, ct);
-            decision = decision with { Reason = "Visible loot alone meets the filter. Incomplete raid totals." };
+
+            decision = decision with
+            {
+                Reason = canSkip
+                    ? "Two counters readable after three checks. Skipping unconfirmed target within Next budget."
+                    : "Visible loot alone meets the filter. Incomplete raid totals."
+            };
         }
         _readFailures = 0;
         ClaraLog.Info(

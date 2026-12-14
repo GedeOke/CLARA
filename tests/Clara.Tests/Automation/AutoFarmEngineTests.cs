@@ -232,16 +232,40 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.InRange(tap.Y, closeRoi.Y, closeRoi.Y + closeRoi.Height);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RewardRequiresPersistentBannerAndConfirmedDismissal(bool staysOpen)
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.PickRewardBanner, 560, 120)));
+        for (int i = 0; i < 2; i++)
+            driver.EnqueueFrame(staysOpen
+                ? BuildFrame((ScreenTemplateNames.PickRewardBanner, 560, 120))
+                : BuildFrame((ScreenTemplateNames.EndBattleButton, 98, 564)));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+        var result = await engine.RunStepAsync();
+        Assert.NotEqual(EngineStepOutcome.RecoveredFromPopup, result.Outcome);
+        Assert.Equal(0, engine.Stats.PopupsRecovered);
+        Assert.Equal(staysOpen ? 1 : 0, driver.Taps.Count);
+    }
+
     [Fact]
     public async Task RunStepAsync_PickRewardPopup_TakesPriorityOverCombat_AndTapsMiddleCard()
     {
         var config = CreateTestConfig();
         var fakeDriver = new ScriptedFakeDriver();
 
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.PickRewardBanner, 560, 120)));
         // Both PickRewardBanner and EndBattleButton visible (matching real CoC event popup during battle).
         fakeDriver.EnqueueFrame(BuildFrame(
             (ScreenTemplateNames.PickRewardBanner, 560, 120),
             (ScreenTemplateNames.EndBattleButton, 98, 564)));
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.EndBattleButton, 98, 564)));
 
         var now = new DateTimeOffset(2026, 12, 14, 16, 0, 0, TimeSpan.Zero);
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
@@ -487,6 +511,7 @@ public sealed class AutoFarmEngineTests : IDisposable
     {
         var config = CreateTestConfig() with
         {
+            LootFilter = new LootFilterConfig { MaxNextCount = 0 },
             Economy = new EconomyConfig { EnableWallDump = false, EnableAutoBuildingUpgrade = upgrades }
         };
         var driver = new ScriptedFakeDriver();
@@ -508,6 +533,36 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Empty(driver.Taps);
         Assert.Equal(expected, (await engine.RunStepAsync()).Outcome);
         if (upgrades) Assert.Empty(driver.Taps);
+    }
+
+    [Fact]
+    public async Task PartialScoutCanSkipButCannotExceedNextBudget()
+    {
+        var config = CreateTestConfig() with { LootFilter = new LootFilterConfig { MaxNextCount = 1 } };
+        var driver = new ScriptedFakeDriver();
+        for (int i = 0; i < 6; i++)
+        {
+            var frame = BuildEnemyScoutFrame("250 759", "49 100", "4 335");
+            var roi = config.Rois.EnemyGold;
+            Cv2.Rectangle(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height), Scalar.Black, -1);
+            driver.EnqueueFrame(frame);
+        }
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        foreach (var expected in new[] { EngineStepOutcome.SkippedEnemyBase, EngineStepOutcome.AbortedMatchmaking })
+        {
+            for (int i = 0; i < 2; i++)
+                Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, (await engine.RunStepAsync()).Outcome);
+            var report = await engine.RunStepAsync();
+            Assert.Equal(expected, report.Outcome);
+            Assert.Equal(expected == EngineStepOutcome.AbortedMatchmaking, report.StopRun);
+        }
+        Assert.Equal(1, engine.Stats.BasesSkipped);
+        Assert.Equal(0, engine.Stats.RaidsStarted);
+        Assert.Equal(2, driver.Taps.Count);
     }
 
     [Fact]

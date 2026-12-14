@@ -16,6 +16,9 @@ public class EnemyHudTests
     [InlineData("dark-chain", 5892, false)]
     [InlineData("gold-six", 266074, true)]
     [InlineData("gold-two", 1147268, true)]
+    [InlineData("gold-five", 250759, true)]
+    [InlineData("dark-cycle2", 2298, false)]
+    [InlineData("dark-cycle4", 3151, false)]
     // Separate live opponent, excluded from calibration.
     [InlineData("gold-live", 584044, true)]
     [InlineData("elixir-live", 484231, true)]
