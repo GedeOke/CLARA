@@ -14,6 +14,7 @@ public enum GameScreen
     EnemyBaseScout,
     ActiveCombat,
     BuilderSuggestionMenu,
+    ArmyConfirmMenu,
     AttackMenu,
     CloudSearching,
     HomeVillage
@@ -32,6 +33,7 @@ public static class ScreenTemplateNames
     public const string UpgradeGoldButton = "upgrade_gold_btn.png";
     public const string UpgradeElixirButton = "upgrade_elixir_btn.png";
     public const string FindMatchButton = "find_match_btn.png";
+    public const string ArmyAttackButton = "army_attack_btn.png";
     public const string CloudCancelButton = "cloud_cancel_btn.png";
     public const string AttackButton = "attack_btn.png";
     public const string CollectorGoldBubble = "collector_gold_bubble.png";
@@ -42,6 +44,7 @@ public static class ScreenTemplateNames
     [
         AttackButton,
         FindMatchButton,
+        ArmyAttackButton,
         NextBaseButton,
         EndBattleButton,
         ReturnHomeButton,
@@ -160,6 +163,7 @@ public sealed class ScreenDetector : IDisposable
             (ScreenTemplateNames.NextBaseButton, GameScreen.EnemyBaseScout),
             (ScreenTemplateNames.EndBattleButton, GameScreen.ActiveCombat),
             (ScreenTemplateNames.BuilderMenuHeader, GameScreen.BuilderSuggestionMenu),
+            (ScreenTemplateNames.ArmyAttackButton, GameScreen.ArmyConfirmMenu),
             (ScreenTemplateNames.FindMatchButton, GameScreen.AttackMenu),
             (ScreenTemplateNames.CloudCancelButton, GameScreen.CloudSearching),
             (ScreenTemplateNames.AttackButton, GameScreen.HomeVillage)

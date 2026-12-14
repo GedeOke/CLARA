@@ -90,7 +90,7 @@ public sealed class CocDigitReader : IDisposable
 
     public static Mat RenderOutlinedLabelForTest(string text, Scalar backgroundBgr)
     {
-        var width = Math.Max(140, (text.Length * 22) + 28);
+        var width = Math.Max(64, (text.Length * 22) + 20);
         var canvas = new Mat(40, width, MatType.CV_8UC3, backgroundBgr);
         var cursorX = 12;
 
@@ -207,10 +207,10 @@ public sealed class CocDigitReader : IDisposable
             return mask;
         }
 
-        // Clash of Clans HUD counters use high-value, low-saturation white fills inside black strokes.
+        // Clash of Clans HUD counters use pure white fills (low saturation) inside black strokes, rejecting glossy storage highlights.
         using var hsv = new Mat();
         Cv2.CvtColor(bgrOrGray, hsv, ColorConversionCodes.BGR2HSV);
-        Cv2.InRange(hsv, new Scalar(0, 0, 195), new Scalar(180, 60, 255), mask);
+        Cv2.InRange(hsv, new Scalar(0, 0, 215), new Scalar(180, 38, 255), mask);
         return mask;
     }
 
@@ -227,7 +227,7 @@ public sealed class CocDigitReader : IDisposable
         foreach (var contour in contours)
         {
             var box = Cv2.BoundingRect(contour);
-            if (box.Height >= 10 && box.Width >= 2)
+            if (box.Height >= 7 && box.Width >= 2)
             {
                 rawBoxes.Add(box);
             }

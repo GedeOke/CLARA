@@ -22,6 +22,7 @@ public enum EngineStepOutcome
     ClosedBuilderMenu,
     OpeningAttackMenu,
     StartingMatchmaking,
+    ConfirmingArmyAttack,
     WaitingInClouds,
     SkippedEnemyBase,
     AbortedMatchmaking,
@@ -127,6 +128,8 @@ public sealed class AutoFarmEngine
                 await HandleBuilderMenuAsync(frame, cancellationToken),
             GameScreen.AttackMenu =>
                 await HandleAttackMenuAsync(detection, cancellationToken),
+            GameScreen.ArmyConfirmMenu =>
+                await HandleArmyConfirmMenuAsync(detection, cancellationToken),
             GameScreen.CloudSearching =>
                 await HandleCloudsAsync(detection, cancellationToken),
             GameScreen.EnemyBaseScout =>
@@ -294,6 +297,16 @@ public sealed class AutoFarmEngine
             EngineStepOutcome.StartingMatchmaking,
             GameScreen.AttackMenu,
             "Tapped Find a Match.");
+    }
+
+    private async Task<EngineStepReport> HandleArmyConfirmMenuAsync(ScreenDetectionResult detection, CancellationToken ct)
+    {
+        await TapInsideAsync(detection.MatchedBounds, ct);
+        await _driver.DelayAsync(_humanizer.NextDelayMs(1000, 1700), ct);
+        return new EngineStepReport(
+            EngineStepOutcome.ConfirmingArmyAttack,
+            GameScreen.ArmyConfirmMenu,
+            "Tapped Attack! on My Army modal.");
     }
 
     private async Task<EngineStepReport> HandleCloudsAsync(ScreenDetectionResult detection, CancellationToken ct)

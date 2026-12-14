@@ -22,6 +22,7 @@ public enum CombatStrategy
 public sealed record BotConfig
 {
     public string WindowTitle { get; init; } = "Clash of Clans";
+    public string PreferredProcessName { get; init; } = "crosvm";
     public int CanonicalWidth { get; init; } = 1280;
     public int CanonicalHeight { get; init; } = 720;
     public string TemplatesDirectory { get; init; } = "assets/templates";
@@ -140,25 +141,26 @@ public sealed record AutoUpdateConfig
     public int CheckTimeoutSeconds { get; init; } = 5;
 }
 
-// Regions of interest normalized to a 1280x720 Clash of Clans viewport.
+// Regions of interest normalized to a 1280x720 Google Play Games PC Clash of Clans viewport.
 public sealed record RoiLayoutConfig
 {
-    public Rect2D VillageBuilderCount { get; init; } = new(545, 16, 110, 38);
-    public Rect2D VillageGold { get; init; } = new(1010, 18, 230, 38);
-    public Rect2D VillageElixir { get; init; } = new(1010, 70, 230, 38);
-    public Rect2D VillageDarkElixir { get; init; } = new(1035, 122, 205, 38);
+    public Rect2D VillageBuilderCount { get; init; } = new(1174, 585, 50, 22);
+    public Rect2D VillageGold { get; init; } = new(1065, 56, 173, 32);
+    public Rect2D VillageElixir { get; init; } = new(1065, 99, 173, 32);
+    public Rect2D VillageDarkElixir { get; init; } = new(1115, 141, 123, 32);
 
-    public Rect2D EnemyGold { get; init; } = new(68, 74, 220, 38);
-    public Rect2D EnemyElixir { get; init; } = new(68, 116, 220, 38);
-    public Rect2D EnemyDarkElixir { get; init; } = new(68, 158, 190, 38);
+    public Rect2D EnemyGold { get; init; } = new(115, 108, 185, 34);
+    public Rect2D EnemyElixir { get; init; } = new(115, 148, 185, 34);
+    public Rect2D EnemyDarkElixir { get; init; } = new(115, 188, 165, 34);
 
-    public Rect2D AttackButton { get; init; } = new(24, 592, 124, 102);
-    public Rect2D FindMatchButton { get; init; } = new(896, 470, 250, 92);
+    public Rect2D AttackButton { get; init; } = new(94, 606, 102, 104);
+    public Rect2D FindMatchButton { get; init; } = new(118, 486, 230, 70);
+    public Rect2D ArmyAttackButton { get; init; } = new(994, 600, 206, 48);
     public Rect2D NextBaseButton { get; init; } = new(1110, 505, 145, 78);
-    public Rect2D EndBattleButton { get; init; } = new(28, 526, 138, 54);
+    public Rect2D EndBattleButton { get; init; } = new(86, 526, 138, 54);
     public Rect2D ConfirmSurrenderButton { get; init; } = new(665, 430, 175, 65);
     public Rect2D ReturnHomeButton { get; init; } = new(552, 598, 176, 66);
-    public Rect2D BuilderIconButton { get; init; } = new(530, 12, 125, 44);
+    public Rect2D BuilderIconButton { get; init; } = new(1168, 608, 102, 102);
     public Rect2D ArmyBarFirstSlot { get; init; } = new(190, 610, 82, 92);
     public int ArmySlotStepX { get; init; } = 92;
 }
