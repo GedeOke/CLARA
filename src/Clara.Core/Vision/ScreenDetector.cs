@@ -192,7 +192,7 @@ public sealed class ScreenDetector : IDisposable
                 {
                     var mean = Cv2.Mean(frame);
                     var bgrSum = mean.Val0 + mean.Val1 + mean.Val2;
-                    if (bgrSum > 560.0)
+                    if (bgrSum > 440.0)
                     {
                         ClaraLog.Debug(
                             "ScreenDetector",
