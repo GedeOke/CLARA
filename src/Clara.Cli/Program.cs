@@ -121,6 +121,8 @@ static CommandApp BuildCommandApp()
                 .WithDescription("List required and optional PNG templates and their calibration status.");
             cal.AddCommand<CalibrateCropCommand>("crop")
                 .WithDescription("Crop a region from a 1280x720 screenshot into assets/templates.");
+            cal.AddCommand<CalibrateWizardCommand>("wizard")
+                .WithDescription("Guided one-key calibration wizard that captures and auto-crops missing templates.");
         });
 
         cfg.AddCommand<TestOcrCommand>("test-ocr")
@@ -192,10 +194,11 @@ internal static class InteractiveLauncher
                     .AddChoices(
                         "1. Start Auto-Farming (clara run)",
                         "2. Check UI Template Calibration (clara calibrate check)",
-                        "3. Capture Clash of Clans Window (clara capture)",
-                        "4. Check / Install Updates (clara update)",
-                        "5. Run Offline State-Machine Simulation (clara simulate)",
-                        "6. Exit"));
+                        "3. Guided 1-Enter Calibration Wizard (clara calibrate wizard)",
+                        "4. Capture Clash of Clans Window (clara capture)",
+                        "5. Check / Install Updates (clara update)",
+                        "6. Run Offline State-Machine Simulation (clara simulate)",
+                        "7. Exit"));
 
             ClaraLog.Info("Launcher", "MenuSelection", ("choice", choice));
 
@@ -203,9 +206,10 @@ internal static class InteractiveLauncher
             {
                 '1' => ["run", "--skip-update-check"],
                 '2' => ["calibrate", "check"],
-                '3' => ["capture"],
-                '4' => ["update"],
-                '5' => ["simulate", "--steps", "11"],
+                '3' => ["calibrate", "wizard"],
+                '4' => ["capture"],
+                '5' => ["update"],
+                '6' => ["simulate", "--steps", "11"],
                 _ => []
             };
 
@@ -847,6 +851,72 @@ public sealed class CalibrateCropCommand : Command<CalibrateCropSettings>
     }
 }
 
+public sealed class CalibrateWizardCommand : Command<BaseConfigSettings>
+{
+    private readonly record struct WizardTarget(
+        string TemplateFile,
+        string ScreenPrompt,
+        Rect2D CanonicalCrop);
+
+    public override int Execute(CommandContext context, BaseConfigSettings settings)
+    {
+        var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
+        Directory.CreateDirectory(config.TemplatesDirectory);
+        var driver = new Win32GpgDriver(config);
+
+        WizardTarget[] targets =
+        [
+            new(ScreenTemplateNames.AttackButton, "Home Village (yellow Battle sword button visible bottom-left)", new(108, 620, 74, 78)),
+            new(ScreenTemplateNames.FindMatchButton, "Battle Menu (yellow Find a Match button visible on left card)", new(152, 492, 162, 28)),
+            new(ScreenTemplateNames.ArmyAttackButton, "My Army Modal (green Attack! button visible bottom-right)", new(1004, 606, 186, 38)),
+            new(ScreenTemplateNames.BuilderMenuHeader, "Buildings & Heroes Drawer (tap Build bottom-right)", new(1036, 56, 164, 32)),
+            new(ScreenTemplateNames.WallUpgradeRow, "Buildings & Heroes Drawer with 'Wall x ...' row visible", new(1016, 544, 48, 22)),
+            new(ScreenTemplateNames.NextBaseButton, "Enemy Scout Screen (yellow Next button visible bottom-right)", new(1126, 518, 114, 52)),
+            new(ScreenTemplateNames.EndBattleButton, "Enemy Scout Screen (red End Battle button visible bottom-left)", new(96, 536, 118, 36)),
+            new(ScreenTemplateNames.ReturnHomeButton, "Battle Summary Screen (green Return Home button bottom-center)", new(570, 610, 140, 42)),
+            new(ScreenTemplateNames.UpgradeGoldButton, "Wall Selected in Village (Gold upgrade button visible at bottom bar)", new(675, 588, 72, 44)),
+            new(ScreenTemplateNames.UpgradeElixirButton, "Wall Selected in Village (Elixir upgrade button visible at bottom bar)", new(775, 588, 72, 44))
+        ];
+
+        var missingTargets = targets
+            .Where(t => !File.Exists(Path.Combine(config.TemplatesDirectory, t.TemplateFile)))
+            .ToList();
+
+        if (missingTargets.Count == 0)
+        {
+            AnsiConsole.MarkupLine("[green]All core templates are already calibrated in[/] [yellow]{0}[/].", Markup.Escape(config.TemplatesDirectory));
+            return 0;
+        }
+
+        AnsiConsole.MarkupLine(
+            "[bold gold1]CLARA Guided Calibration Wizard[/] ({0} missing template(s)). Switch to each screen in Clash of Clans and press Enter.",
+            missingTargets.Count);
+
+        foreach (var target in missingTargets)
+        {
+            AnsiConsole.MarkupLine(
+                "\n[yellow]Next:[/] {0} -> [bold]{1}[/]",
+                Markup.Escape(target.ScreenPrompt),
+                Markup.Escape(target.TemplateFile));
+
+            if (!AnsiConsole.Confirm("Capture this template now? (Choose No to skip)", defaultValue: true))
+            {
+                continue;
+            }
+
+            using var frame = driver.CaptureFrame();
+            var r = target.CanonicalCrop;
+            using var crop = new Mat(frame, new Rect(r.X, r.Y, r.Width, r.Height));
+            var dest = Path.Combine(config.TemplatesDirectory, target.TemplateFile);
+            Cv2.ImWrite(dest, crop);
+            ClaraLog.Info("CalibrateWizard", "CapturedTemplate", ("file", target.TemplateFile), ("dest", dest));
+            AnsiConsole.MarkupLine("[green]Saved[/] [yellow]{0}[/].", Markup.Escape(dest));
+        }
+
+        return 0;
+    }
+}
+
 public sealed class TestOcrSettings : BaseConfigSettings
 {
     [CommandOption("-i|--image <PATH>")]
@@ -947,8 +1017,11 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
         if (!string.IsNullOrWhiteSpace(settings.ExportGlyphsDir))
         {
             var exportRoot = ClaraPathResolver.ResolveFromExeDirectory(settings.ExportGlyphsDir, ClaraRuntime.ExeDirectory);
-            var count = reader.ExportSegmentedGlyphs(eGoldMat, Path.Combine(exportRoot, "enemy_gold"));
+            var count = reader.ExportSegmentedGlyphs(vGoldMat, Path.Combine(exportRoot, "village_gold"));
+            count += reader.ExportSegmentedGlyphs(vElixirMat, Path.Combine(exportRoot, "village_elixir"));
+            count += reader.ExportSegmentedGlyphs(vDarkMat, Path.Combine(exportRoot, "village_dark"));
             count += reader.ExportSegmentedGlyphs(vBuilderMat, Path.Combine(exportRoot, "builders"));
+            count += reader.ExportSegmentedGlyphs(eGoldMat, Path.Combine(exportRoot, "enemy_gold"));
             ClaraLog.Info("TestOcr", "ExportedGlyphs", ("count", count), ("dir", exportRoot));
             AnsiConsole.MarkupLine("[green]Exported {0} normalized glyph mask(s) to[/] [yellow]{1}[/].", count, Markup.Escape(exportRoot));
         }

@@ -46,17 +46,24 @@ public sealed class ClaraLogTests : IDisposable
         Assert.True(File.Exists(mainLogPath));
         Assert.True(File.Exists(errorLogPath));
 
-        var mainText = File.ReadAllText(mainLogPath);
+        var mainText = ReadSharedText(mainLogPath);
         Assert.Contains("AutoFarmEngine | StepComplete", mainText);
         Assert.Contains("step=7", mainText);
         Assert.Contains("gold=9500000", mainText);
         Assert.Contains("detail=\"wall dump executed\"", mainText);
         Assert.Contains("Win32GpgDriver | WindowNotFound", mainText);
 
-        var errorText = File.ReadAllText(errorLogPath);
+        var errorText = ReadSharedText(errorLogPath);
         Assert.DoesNotContain("StepComplete", errorText);
         Assert.Contains("Win32GpgDriver | WindowNotFound", errorText);
         Assert.Contains("InvalidOperationException: Google Play Games window missing", errorText);
+    }
+
+    private static string ReadSharedText(string path)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using var sr = new StreamReader(fs);
+        return sr.ReadToEnd();
     }
 
     [Fact]

@@ -132,11 +132,10 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
     private static void StampLabel(Mat frame, Rect2D roi, string text)
     {
         using var rendered = CocDigitReader.RenderOutlinedLabelForTest(text, new Scalar(42, 92, 46));
-        var targetW = Math.Min(roi.Width, rendered.Cols);
-        var targetH = Math.Min(roi.Height, rendered.Rows);
-        using var subSrc = new Mat(rendered, new Rect(0, 0, targetW, targetH));
-        using var subDst = new Mat(frame, new Rect(roi.X, roi.Y, targetW, targetH));
-        subSrc.CopyTo(subDst);
+        using var resized = new Mat();
+        Cv2.Resize(rendered, resized, new Size(roi.Width, roi.Height), 0, 0, InterpolationFlags.Nearest);
+        using var subDst = new Mat(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height));
+        resized.CopyTo(subDst);
     }
 
     private static Mat CreateMarker(int seed)

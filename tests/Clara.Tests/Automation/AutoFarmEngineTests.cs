@@ -217,11 +217,9 @@ public sealed class AutoFarmEngineTests : IDisposable
     {
         using var rendered = CocDigitReader.RenderOutlinedLabelForTest(text, new Scalar(42, 92, 46));
         using var resized = new Mat();
-        var targetW = Math.Min(roi.Width, rendered.Cols);
-        var targetH = Math.Min(roi.Height, rendered.Rows);
-        using var subSrc = new Mat(rendered, new Rect(0, 0, targetW, targetH));
-        using var subDst = new Mat(frame, new Rect(roi.X, roi.Y, targetW, targetH));
-        subSrc.CopyTo(subDst);
+        Cv2.Resize(rendered, resized, new Size(roi.Width, roi.Height), 0, 0, InterpolationFlags.Nearest);
+        using var subDst = new Mat(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height));
+        resized.CopyTo(subDst);
     }
 
     private static Mat CreateMarker(int seed)

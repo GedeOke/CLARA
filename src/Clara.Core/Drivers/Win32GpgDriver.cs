@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Clara.Core.Config;
@@ -43,18 +44,24 @@ public sealed class Win32GpgDriver : IDeviceDriver
         }
     }
 
+    private static readonly HashSet<string> ExcludedHostProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Antigravity", "Code", "devenv", "rider64", "brave", "chrome", "msedge", "firefox", "opera"
+    };
+
     public GameWindowInfo FindWindowOrThrow()
     {
-        var info = TryFindWindow(_config.WindowTitle, out var visibleTitlesSample);
+        var info = TryFindWindow(_config.WindowTitle, _config.PreferredProcessName, out var visibleTitlesSample);
         if (info is null)
         {
             var ex = new InvalidOperationException(
-                $"Window containing '{_config.WindowTitle}' not found. Open Clash of Clans on Google Play Games PC in windowed mode.");
+                $"Window containing '{_config.WindowTitle}' (process '{_config.PreferredProcessName}') not found. Open Clash of Clans on Google Play Games PC in windowed mode.");
             ClaraLog.Error(
                 "Win32GpgDriver",
                 "WindowNotFound",
                 ex,
                 ("expectedTitle", _config.WindowTitle),
+                ("preferredProcess", _config.PreferredProcessName),
                 ("visibleWindowsSample", string.Join("; ", visibleTitlesSample)));
             throw ex;
         }
@@ -63,9 +70,12 @@ public sealed class Win32GpgDriver : IDeviceDriver
     }
 
     public static GameWindowInfo? TryFindWindow(string titleSubstring) =>
-        TryFindWindow(titleSubstring, out _);
+        TryFindWindow(titleSubstring, preferredProcessName: "crosvm", out _);
 
-    public static GameWindowInfo? TryFindWindow(string titleSubstring, out List<string> visibleTitlesSample)
+    public static GameWindowInfo? TryFindWindow(
+        string titleSubstring,
+        string? preferredProcessName,
+        out List<string> visibleTitlesSample)
     {
         var sample = new List<string>();
         visibleTitlesSample = sample;
@@ -75,7 +85,8 @@ public sealed class Win32GpgDriver : IDeviceDriver
             return null;
         }
 
-        GameWindowInfo? matched = null;
+        GameWindowInfo? preferredMatch = null;
+        GameWindowInfo? fallbackMatch = null;
 
         Win32Native.EnumWindows((hWnd, _) =>
         {
@@ -94,9 +105,10 @@ public sealed class Win32GpgDriver : IDeviceDriver
             Win32Native.GetWindowText(hWnd, sb, sb.Capacity);
             var title = sb.ToString();
 
-            if (sample.Count < 12 && !string.IsNullOrWhiteSpace(title))
+            var procName = ResolveProcessName(hWnd);
+            if (sample.Count < 14 && !string.IsNullOrWhiteSpace(title))
             {
-                sample.Add(title);
+                sample.Add($"{procName}:{title}");
             }
 
             if (!title.Contains(titleSubstring, StringComparison.OrdinalIgnoreCase))
@@ -104,10 +116,15 @@ public sealed class Win32GpgDriver : IDeviceDriver
                 return true;
             }
 
+            if (ExcludedHostProcesses.Contains(procName))
+            {
+                return true;
+            }
+
             if (Win32Native.IsIconic(hWnd))
             {
                 Win32Native.ShowWindow(hWnd, Win32Native.SwRestore);
-                ClaraLog.Info("Win32GpgDriver", "WindowRestoredFromMinimized", ("title", title));
+                ClaraLog.Info("Win32GpgDriver", "WindowRestoredFromMinimized", ("title", title), ("proc", procName));
             }
 
             if (!TryGetClientScreenBounds(hWnd, out var bounds) || bounds.Width < 320 || bounds.Height < 240)
@@ -115,10 +132,19 @@ public sealed class Win32GpgDriver : IDeviceDriver
                 return true;
             }
 
-            matched = new GameWindowInfo(hWnd, title, bounds);
-            return false;
+            var candidate = new GameWindowInfo(hWnd, title, bounds);
+            if (!string.IsNullOrWhiteSpace(preferredProcessName) &&
+                procName.Equals(preferredProcessName, StringComparison.OrdinalIgnoreCase))
+            {
+                preferredMatch = candidate;
+                return false;
+            }
+
+            fallbackMatch ??= candidate;
+            return true;
         }, nint.Zero);
 
+        var matched = preferredMatch ?? fallbackMatch;
         if (matched is { } m)
         {
             ClaraLog.Debug(
@@ -126,6 +152,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
                 "WindowMatched",
                 ("hwnd", $"0x{m.Handle:X}"),
                 ("title", m.Title),
+                ("preferredHit", preferredMatch is not null),
                 ("clientX", m.ClientScreenBounds.X),
                 ("clientY", m.ClientScreenBounds.Y),
                 ("clientW", m.ClientScreenBounds.Width),
@@ -133,6 +160,53 @@ public sealed class Win32GpgDriver : IDeviceDriver
         }
 
         return matched;
+    }
+
+    private static string ResolveProcessName(nint hWnd)
+    {
+        try
+        {
+            Win32Native.GetWindowThreadProcessId(hWnd, out var pid);
+            if (pid == 0)
+            {
+                return "unknown";
+            }
+
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName;
+        }
+        catch
+        {
+            return "unknown";
+        }
+    }
+
+    private static void ForceForegroundWindow(nint hWnd)
+    {
+        var fg = Win32Native.GetForegroundWindow();
+        if (fg == hWnd)
+        {
+            return;
+        }
+
+        // Windows 11 blocks SetForegroundWindow from background callers unless thread input is attached.
+        var fgThread = Win32Native.GetWindowThreadProcessId(fg, out _);
+        var curThread = Win32Native.GetCurrentThreadId();
+        Win32Native.keybd_event(0x12, 0, 0, nuint.Zero);
+        Win32Native.keybd_event(0x12, 0, Win32Native.KeyEventFKeyUp, nuint.Zero);
+
+        if (fgThread != 0 && fgThread != curThread)
+        {
+            Win32Native.AttachThreadInput(curThread, fgThread, true);
+        }
+
+        Win32Native.BringWindowToTop(hWnd);
+        Win32Native.SetForegroundWindow(hWnd);
+
+        if (fgThread != 0 && fgThread != curThread)
+        {
+            Win32Native.AttachThreadInput(curThread, fgThread, false);
+        }
     }
 
     public unsafe Mat CaptureFrame()
@@ -182,7 +256,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
             if (meanSum < 3.0)
             {
                 captureMethod = "BitBltFallback";
-                Win32Native.SetForegroundWindow(window.Handle);
+                ForceForegroundWindow(window.Handle);
                 Win32Native.BitBlt(
                     memDc,
                     0,
@@ -248,7 +322,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
     public async Task TapAsync(Point2D canonicalPoint, CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
-        Win32Native.SetForegroundWindow(window.Handle);
+        ForceForegroundWindow(window.Handle);
 
         var screenPoint = CoordinateMapper.ToScreenPoint(
             canonicalPoint,
@@ -279,7 +353,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
         CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
-        Win32Native.SetForegroundWindow(window.Handle);
+        ForceForegroundWindow(window.Handle);
 
         var start = CoordinateMapper.ToScreenPoint(
             fromCanonical,
@@ -319,7 +393,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
     public async Task ZoomOutAsync(CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
-        Win32Native.SetForegroundWindow(window.Handle);
+        ForceForegroundWindow(window.Handle);
 
         var center = CoordinateMapper.ToScreenPoint(
             new Point2D(_config.CanonicalWidth / 2, _config.CanonicalHeight / 2),
@@ -342,7 +416,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
     public async Task SendEscapeAsync(CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
-        Win32Native.SetForegroundWindow(window.Handle);
+        ForceForegroundWindow(window.Handle);
         await Task.Delay(30, cancellationToken);
 
         var down = new Win32Native.Input
