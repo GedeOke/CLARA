@@ -1,0 +1,19 @@
+## .NET build artifacts
+bin/
+obj/
+out/
+publish/
+TestResults/
+*.user
+*.suo
+
+## IDE & tooling
+.vs/
+.vscode/
+.idea/
+.superpowers/
+
+## Runtime logs, local captures, and user config overrides
+logs/
+config/appsettings.local.json
+*.log
