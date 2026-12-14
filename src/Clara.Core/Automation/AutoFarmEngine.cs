@@ -231,9 +231,11 @@ public sealed class AutoFarmEngine
             _detector.TryFindTemplate(frame, ScreenTemplateNames.WallUpgradeRow, out var wallRow))
         {
             await TapInsideAsync(wallRow.Bounds, ct);
-            await _driver.DelayAsync(_humanizer.NextDelayMs(350, 650), ct);
+            await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
 
-            if (await TryTapCurrencyConfirmAsync(frame, decision.Currency, ct))
+            // Re-capture after tapping Wall x so the newly opened bottom-bar upgrade buttons are visible.
+            using var postWallFrame = _driver.CaptureFrame();
+            if (await TryTapCurrencyConfirmAsync(postWallFrame, decision.Currency, ct))
             {
                 Stats.WallsUpgraded++;
                 await _driver.DelayAsync(_humanizer.NextDelayMs(450, 800), ct);
@@ -242,6 +244,11 @@ public sealed class AutoFarmEngine
                     GameScreen.BuilderSuggestionMenu,
                     $"Upgraded wall using {decision.Currency}.");
             }
+
+            ClaraLog.Warn(
+                "Engine",
+                "WallUpgradeButtonNotFound",
+                ("currency", decision.Currency));
         }
         else if (decision.Kind == EconomyActionKind.UpgradeSuggestedBuilding)
         {
@@ -256,7 +263,8 @@ public sealed class AutoFarmEngine
             }
         }
 
-        await _driver.SendEscapeAsync(ct);
+        // Google Play Games PC does not close the Buildings & Heroes drawer on VK_ESCAPE; tap its red X button.
+        await TapInsideAsync(_config.Rois.BuilderMenuCloseButton, ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(350, 600), ct);
         return new EngineStepReport(
             EngineStepOutcome.ClosedBuilderMenu,
