@@ -149,20 +149,20 @@ public sealed record RoiLayoutConfig
     public Rect2D VillageElixir { get; init; } = new(1065, 99, 173, 32);
     public Rect2D VillageDarkElixir { get; init; } = new(1115, 141, 123, 32);
 
-    public Rect2D EnemyGold { get; init; } = new(115, 108, 185, 34);
-    public Rect2D EnemyElixir { get; init; } = new(115, 148, 185, 34);
-    public Rect2D EnemyDarkElixir { get; init; } = new(115, 188, 165, 34);
+    public Rect2D EnemyGold { get; init; } = new(122, 110, 140, 26);
+    public Rect2D EnemyElixir { get; init; } = new(122, 142, 140, 26);
+    public Rect2D EnemyDarkElixir { get; init; } = new(122, 174, 120, 26);
 
     public Rect2D AttackButton { get; init; } = new(94, 606, 102, 104);
     public Rect2D FindMatchButton { get; init; } = new(118, 486, 230, 70);
     public Rect2D ArmyAttackButton { get; init; } = new(994, 600, 206, 48);
-    public Rect2D NextBaseButton { get; init; } = new(1110, 505, 145, 78);
-    public Rect2D EndBattleButton { get; init; } = new(86, 526, 138, 54);
-    public Rect2D ConfirmSurrenderButton { get; init; } = new(665, 430, 175, 65);
-    public Rect2D ReturnHomeButton { get; init; } = new(552, 598, 176, 66);
+    public Rect2D NextBaseButton { get; init; } = new(1116, 524, 154, 72);
+    public Rect2D EndBattleButton { get; init; } = new(92, 558, 116, 40);
+    public Rect2D ConfirmSurrenderButton { get; init; } = new(698, 424, 186, 80);
+    public Rect2D ReturnHomeButton { get; init; } = new(604, 594, 156, 66);
     public Rect2D BuilderIconButton { get; init; } = new(1168, 608, 102, 102);
-    public Rect2D ArmyBarFirstSlot { get; init; } = new(190, 610, 82, 92);
-    public int ArmySlotStepX { get; init; } = 92;
+    public Rect2D ArmyBarFirstSlot { get; init; } = new(252, 626, 70, 86);
+    public int ArmySlotStepX { get; init; } = 76;
 }
 
 public static class BotConfigLoader

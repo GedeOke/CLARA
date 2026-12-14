@@ -48,7 +48,6 @@ public static class ScreenTemplateNames
         NextBaseButton,
         EndBattleButton,
         ReturnHomeButton,
-        DisconnectPopup,
         BuilderMenuHeader,
         WallUpgradeRow,
         UpgradeGoldButton,

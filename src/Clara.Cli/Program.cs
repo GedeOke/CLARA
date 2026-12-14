@@ -742,6 +742,7 @@ public sealed class CalibrateCheckCommand : Command<BaseConfigSettings>
 
         string[] optional =
         [
+            ScreenTemplateNames.DisconnectPopup,
             ScreenTemplateNames.MaintenancePopup,
             ScreenTemplateNames.UnderAttackPopup,
             ScreenTemplateNames.CloudCancelButton,
