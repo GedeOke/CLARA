@@ -1,0 +1,16 @@
+# Changelog
+
+All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.0.0] - 2026-12-14
+
+### Added
+- Rebranded solution, assemblies, namespaces, Windows executable (`clara.exe`), and multi-resolution application icon (`clara.ico`) under **CLARA** (*Clash Loot & Automated Resource Assistant*).
+- Embedded TrueColor terminal emblem renderer (`ClaraBanner`) and `clara version` / `--version` CLI inspection powered by `OpenCvSharp4` and `Spectre.Console`.
+- Single-source SemVer pipeline (`VERSION`, `Directory.Build.props`, `scripts/bump-version.ps1`, and `scripts/publish-release.ps1`) for local `win-x64` single-file distribution and GitHub Releases.
+- Win32 Google Play Games PC capture (`PrintWindow` with desktop `BitBlt` fallback), Per-Monitor V2 DPI scaling, Gaussian-jittered mouse input, and dedicated `F10` global kill-switch monitor.
+- `EconomyPlanner` enforcing `minimumReserveGold` protection, dedicated 1-builder wall reservation (`reserveBuilderForWalls`), wall dumping, and auto-suggested building upgrades.
+- `CocDigitReader` HSV white-glyph resource and builder counter (`Free/Total`) OCR, `TemplateMatcher` with non-maximum suppression, and `ScreenDetector`.
+- `AutoFarmEngine` finite state machine supporting `CollectorRing` perimeter deployment, early loot-stall surrender, randomized break scheduling, and stuck-screen watchdog captures.

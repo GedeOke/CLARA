@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <ClaraVersion>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)VERSION').Trim())</ClaraVersion>
+    <Version>$(ClaraVersion)</Version>
+    <InformationalVersion>$(ClaraVersion)</InformationalVersion>
+    <Product>CLARA: Clash Loot &amp; Automated Resource Assistant</Product>
+    <Company>CLARA Project</Company>
+    <Authors>Gede Oke</Authors>
+    <Description>CLARA (Clash Loot &amp; Automated Resource Assistant) CLI for unattended Clash of Clans farming on Google Play Games PC.</Description>
+  </PropertyGroup>
+</Project>

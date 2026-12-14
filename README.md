@@ -1,103 +1,191 @@
-# AutoFarmCoc
+<div align="center">
+  <img src="assets/branding/clara-logo.png" alt="CLARA Tactical Persona Shield Logo" width="210" />
 
-CLI automation tool berbasis `.NET 10` dan `OpenCvSharp4` untuk auto-farming resource Clash of Clans di Windows melalui **Google Play Games PC**.
+  <h1>CLARA</h1>
+  <p><strong>C</strong>lash <strong>L</strong>oot &amp; <strong>A</strong>utomated <strong>R</strong>esource <strong>A</strong>ssistant</p>
+  <p>Windows CLI automation for Clash of Clans resource farming, wall dumping, and builder management on Google Play Games PC.</p>
 
-Tool ini dirancang mengikuti mekanik Clash of Clans era *Clash Anytime* (tanpa waktu tunggu training troop dan pemulihan Hero). Fokus utamanya adalah menjaga efisiensi loot per jam, menyisakan satu builder khusus untuk membuang kelebihan Gold atau Elixir ke tembok (*wall dump*), menjalankan upgrade bangunan otomatis saat ada builder ekstra, serta mengatur jeda istirahat acak supaya sesi farming tidak berjalan nonstop 24 jam.
+  <p>
+    <a href="https://github.com/GedeOke/CLARA/releases"><img src="https://img.shields.io/badge/release-v1.0.0-F5B82E?style=flat-square" alt="Release v1.0.0" /></a>
+    <img src="https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square" alt=".NET 10.0" />
+    <img src="https://img.shields.io/badge/OpenCV-OpenCvSharp4-D946EF?style=flat-square" alt="OpenCvSharp4" />
+    <img src="https://img.shields.io/badge/platform-Windows%20x64%20(GPG%20PC)-1E293B?style=flat-square" alt="Windows x64 Google Play Games PC" />
+  </p>
+</div>
 
-## Fitur Utama
+---
 
-- Capture window Google Play Games PC menggunakan Win32 `PrintWindow` (`PW_RENDERFULLCONTENT`) dengan fallback desktop `BitBlt` dan normalisasi internal ke `1280x720`.
-- Global emergency kill-switch lewat tombol `F10` (maupun `Ctrl+C`) untuk menghentikan klik mouse kapan saja walaupun fokus layar sedang berada di game.
-- Pembaca angka resource (`Gold`, `Elixir`, `Dark Elixir`) dan status builder (`Free/Total`) berbasis isolasi piksel HSV + *aspect-preserving binary glyph matching*.
-- Aturan ekonomi `reserveBuilderForWalls`: selama opsi aktif, minimal 1 builder selalu dijaga tetap bebas untuk *wall dump*, sedangkan auto-upgrade bangunan baru dijalankan ketika jumlah builder bebas minimal 2.
-- Strategi tempur `CollectorRing` (sebar melingkar di tepi luar isometrik) dengan *early surrender* otomatis begitu angka sisa loot lawan berhenti berkurang, cocok untuk pasukan farming cepat seperti Sneaky Goblin atau Baby Dragon.
-- Watchdog anti-nyangkut yang menyimpan tangkapan layar diagnostik ke folder `logs/` dan mengirim `Escape` ketika layar tidak dikenali berulang kali.
+## Why CLARA Exists
 
-## Prasyarat
+Clash of Clans removed troop training timers, spell brewing queues, and hero recovery cooldowns in the *Clash Anytime* update. Armies are ready instantaneously, which shifts unattended farming constraints from army timers to three new bottlenecks:
 
-- Windows 10 atau Windows 11 (x64).
-- `.NET 10 SDK` (`10.0+`).
-- Clash of Clans dijalankan melalui **Google Play Games PC** dalam mode *windowed* rasio `16:9` (disarankan `1280x720` atau `1600x900`).
-- *Army Recipe* di dalam game sudah diset ke pasukan farming pilihan.
+1. **Storage saturation:** back-to-back raids cap Gold and Elixir storages within an hour unless excess loot is routed into walls and upgrades automatically.
+2. **Builder starvation:** assigning every free builder to multi-day upgrades leaves zero builders available to dump surplus resources into walls.
+3. **Session pacing:** attacking 24 hours nonstop with zero cooldown creates an obvious machine signature.
 
-## Build dan Verifikasi
+CLARA addresses all three through an external Win32 pixel-inspection finite state machine. It reads game counters directly from the Google Play Games PC window, reserves one dedicated builder for wall upgrades, spends extra builders on suggested building upgrades, deploys perimeter collector-ring attacks with early surrender once outer loot stalls, and enforces randomized break windows.
 
-```powershell
-dotnet build
-dotnet test
+## Architecture and Farming Loop
+
+CLARA operates strictly outside the game process. It uses Win32 `PrintWindow` (`PW_RENDERFULLCONTENT`) with a desktop `BitBlt` fallback, normalizes frames to `1280x720`, classifies screens with `OpenCvSharp4`, and sends Gaussian-jittered mouse clicks with a dedicated global `F10` kill-switch thread.
+
+```mermaid
+stateDiagram-v2
+    [*] --> DetectScreen
+    DetectScreen --> PopupRecovery: Disconnect / Maintenance / Under Attack
+    PopupRecovery --> DetectScreen
+
+    DetectScreen --> HomeVillage: Attack button matched
+    HomeVillage --> ScheduledBreak: Active session window elapsed
+    ScheduledBreak --> DetectScreen: Cooldown finished
+
+    HomeVillage --> BuilderMenu: Surplus Gold/Elixir (Wall Dump or FreeBuilders >= 2)
+    BuilderMenu --> HomeVillage: Confirm upgrade or Escape
+
+    HomeVillage --> AttackMenu: Storage below spend thresholds
+    AttackMenu --> EnemyScout: Find a Match
+    EnemyScout --> EnemyScout: Loot below filter (tap Next)
+    EnemyScout --> HomeVillage: MaxNextCount reached (protect Gold)
+    EnemyScout --> ActiveCombat: Target matched (zoom out + collector ring drop)
+
+    ActiveCombat --> BattleSummary: Enemy loot stalled (early surrender) or timer ended
+    BattleSummary --> DetectScreen: Return Home
 ```
 
-Untuk mencoba alur state machine, aturan cadangan builder, *wall dump*, filter loot, dan *early surrender* secara offline tanpa membuka game:
+## Quick Start
+
+### Option 1: Standalone Windows Release
+
+1. Download `CLARA-v1.0.0-win-x64.zip` from the [Releases](https://github.com/GedeOke/CLARA/releases) page (or from your local `releases/` folder) and extract it.
+2. Preview the terminal logo banner, version metadata, and offline state-machine simulation without opening the game:
+
+   ```powershell
+   .\clara.exe version
+   .\clara.exe simulate --steps 11
+   ```
+
+### Option 2: Build from Source
+
+Requires Windows 10/11 (x64) and `.NET 10 SDK`:
 
 ```powershell
-dotnet run --project src/AutoFarmCoc.Cli -- simulate --steps 11
+git clone https://github.com/GedeOke/CLARA.git
+cd CLARA
+dotnet build Clara.sln
+dotnet test Clara.sln
+dotnet run --project src/Clara.Cli -- simulate --steps 11
 ```
 
-## Kalibrasi Awal Template UI
+## One-Time UI Template Calibration
 
-Karena skala tampilan tiap monitor bisa sedikit berbeda pada antarmuka Google Play Games PC, potong template tombol satu kali dari jendela game lu sendiri sebelum menjalankan mode `run`:
+Monitor DPI scaling and window borders vary slightly across Windows setups, so CLARA crops UI button templates directly from your own Google Play Games PC window once before running live raids:
 
-1. Buka Clash of Clans di Google Play Games PC sampai berada di Home Village, lalu ambil tangkapan layar ternormalisasi `1280x720`:
-
-   ```powershell
-   dotnet run --project src/AutoFarmCoc.Cli -- capture --out logs/home.png
-   ```
-
-2. Cek daftar file template yang dibutuhkan di `assets/templates`:
+1. Open Clash of Clans in **Google Play Games PC** in `16:9` windowed mode (`1280x720` or `1600x900` recommended), set your farming Army Recipe in-game, and capture a normalized `1280x720` frame:
 
    ```powershell
-   dotnet run --project src/AutoFarmCoc.Cli -- calibrate check
+   .\clara.exe capture --out logs/home.png
    ```
 
-3. Potong ikon tombol dari hasil capture `1280x720` menggunakan subcommand `calibrate crop` (atau simpan potongan PNG manual dengan nama file yang sesuai ke `assets/templates/`):
+2. Inspect the calibration checklist to see which PNG files in `assets/templates/` still need to be cropped:
 
    ```powershell
-   dotnet run --project src/AutoFarmCoc.Cli -- calibrate crop --image logs/home.png --name attack_btn.png --left 24 --top 592 --width 124 --height 102
+   .\clara.exe calibrate check
    ```
 
-4. Uji pembacaan OCR resource dan builder terhadap tangkapan layar desa maupun layar *scout* lawan:
+3. Crop each required button from your `1280x720` captures into `assets/templates/`:
 
    ```powershell
-   dotnet run --project src/AutoFarmCoc.Cli -- test-ocr --image logs/home.png
+   .\clara.exe calibrate crop --image logs/home.png --name attack_btn.png --left 24 --top 592 --width 124 --height 102
    ```
 
-   Jika font angka pada resolusi layar lu butuh override khusus, jalankan `--export-glyphs logs/glyphs` lalu salin mask angka ke `assets/digits/0.png` sampai `9.png` dan `slash.png`.
+4. Verify OCR accuracy on your village resources, builder counter (`Free/Total`), and enemy scout counters:
 
-## Menjalankan Auto Farming
+   ```powershell
+   .\clara.exe test-ocr --image logs/home.png
+   ```
 
-Setelah `calibrate check` menunjukkan seluruh template `Required` berstatus `Ready`:
+   If you want custom glyph masks matched to your exact display rendering, append `--export-glyphs logs/glyphs` and place the exported `0.png` through `9.png` and `slash.png` masks in `assets/digits/`.
+
+5. Start unattended farming once all `Required` templates show `Ready`:
+
+   ```powershell
+   .\clara.exe run --config config/appsettings.json
+   ```
+
+   Press **`F10`** at any moment to stop CLARA and release mouse control immediately.
+
+## CLI Commands
+
+| Command | Purpose |
+| :--- | :--- |
+| `clara version` (or `--version`) | Render the TrueColor CLARA emblem, acronym expansion, and active SemVer build in the terminal. |
+| `clara run [-c <path>] [--max-steps <n>]` | Attach to Google Play Games PC, arm the `F10` kill-switch, and run the live telemetry farming loop. |
+| `clara capture [-o <path>]` | Capture the Clash of Clans client area normalized to `1280x720`. |
+| `clara calibrate check` | Display calibration status for all required and optional template PNGs. |
+| `clara calibrate crop -i <png> -n <name> -x <px> -y <px> --width <px> --height <px>` | Slice a template directly from a `1280x720` capture into `assets/templates/`. |
+| `clara test-ocr -i <png> [--export-glyphs <dir>]` | Parse village and enemy resource counters and preview `EconomyPlanner` + `LootEvaluator` decisions. |
+| `clara simulate [-s <steps>]` | Run an offline synthetic raid, wall-dump, and building-upgrade simulation. |
+
+## Configuration Reference (`config/appsettings.json`)
+
+| Key | Default | Behavior |
+| :--- | :--- | :--- |
+| `windowTitle` | `"Clash of Clans"` | Substring matched against visible Windows desktop titles. |
+| `lootFilter.mode` | `"Any"` | `Any` attacks when combined Gold+Elixir, paired Gold & Elixir, or Dark Elixir meets threshold. `GoldAndElixir` requires both Gold and Elixir floors simultaneously. |
+| `lootFilter.minCombinedGoldElixir` | `1300000` | Combined Gold + Elixir floor for `Any` mode. |
+| `lootFilter.maxNextCount` | `40` | Maximum `Next` skips per search cycle before returning home to protect village Gold. |
+| `economy.enableWallDump` | `true` | Dump excess Gold or Elixir into walls via the top-bar Builder Suggestion menu. |
+| `economy.reserveBuilderForWalls` | `true` | Keeps 1 free builder dedicated to wall upgrades; building upgrades require `FreeBuilders >= 2`. |
+| `economy.minimumReserveGold` | `1000000` | Gold floor never spent on upgrades so matchmaking `Next` fees stay funded. |
+| `combat.strategy` | `"CollectorRing"` | `CollectorRing` distributes drops around the isometric diamond perimeter; `FourSideSpam` groups drops per flank. |
+| `combat.earlyEndBattleIdleSeconds` | `10` | Seconds of unchanged enemy loot before CLARA surrenders early to maximize loot per hour. |
+| `session.minActiveMinutes` / `maxActiveMinutes` | `42` / `68` | Randomized active farming window duration before entering a cooldown break. |
+| `session.minBreakMinutes` / `maxBreakMinutes` | `15` / `28` | Randomized break window duration between active farming sessions. |
+
+## Versioning and Release Workflow
+
+CLARA uses single-source Semantic Versioning (`MAJOR.MINOR.PATCH`) stored in [`VERSION`](VERSION) and injected at compile time via [`Directory.Build.props`](Directory.Build.props):
+
+- New features (`[Add]::`) increment **MINOR** (`1.0.0` -> `1.1.0`).
+- Updates and bug fixes (`[Update]::` / `[Hotfix]::`) increment **PATCH** (`1.1.0` -> `1.1.1`).
+- Breaking configuration or CLI changes increment **MAJOR** (`1.x.y` -> `2.0.0`).
+
+To bump the version and prepend a dated entry to [`CHANGELOG.md`](CHANGELOG.md):
 
 ```powershell
-dotnet run --project src/AutoFarmCoc.Cli -- run --config config/appsettings.json
+.\scripts\bump-version.ps1 -Type hotfix -Summary "tighten HSV threshold on bright snow village theme"
 ```
 
-Tekan **`F10`** kapan saja untuk menghentikan bot seketika.
+To verify all tests, publish a self-contained single-file `win-x64` release bundle under `releases/v<version>/` + `releases/CLARA-v<version>-win-x64.zip`, and optionally publish to GitHub Releases:
 
-## Pengaturan Penting (`config/appsettings.json`)
+```powershell
+.\scripts\publish-release.ps1
+.\scripts\publish-release.ps1 -PublishGitHub
+```
 
-- `lootFilter.mode`: `Any` menyerang jika salah satu syarat (`minCombinedGoldElixir`, pasangan `minGold` + `minElixir`, atau `minDarkElixir`) terpenuhi. `GoldAndElixir` mewajibkan Gold dan Elixir sama-sama melewati batas minimal.
-- `lootFilter.maxNextCount`: batas maksimal tekan `Next` dalam satu sesi pencarian supaya Gold desa tidak terkuras habis bila OCR salah baca.
-- `economy.reserveBuilderForWalls`: saat bernilai `true`, bot menjaga 1 builder tetap bebas khusus *wall dump* dan hanya mengambil upgrade bangunan jika `FreeBuilders >= 2`.
-- `economy.minimumReserveGold`: batas aman Gold yang tidak boleh dipakai belanja agar biaya mencari lawan (`Next`) selalu tersedia.
-- `combat.earlyEndBattleIdleSeconds`: durasi stagnasi loot lawan sebelum bot menutup serangan lebih awal demi mengejar rasio loot per jam.
-- `session.minActiveMinutes` / `maxActiveMinutes` & `minBreakMinutes` / `maxBreakMinutes`: rentang waktu aktif dan istirahat acak per sesi.
-
-## Struktur Proyek
+## Project Layout
 
 ```text
-AutoFarmCoc/
+CLARA/
 ├── assets/
-│   ├── digits/                   # Override opsional mask angka 0-9 dan slash
-│   └── templates/                # Template tombol UI 1280x720
+│   ├── branding/                 # Official CLARA PNG logos and multi-size Windows .ico
+│   ├── digits/                   # Optional custom 0-9 and slash OCR glyph overrides
+│   └── templates/                # 1280x720 UI button templates cropped from your client
 ├── config/
-│   └── appsettings.json          # Konfigurasi filter loot, wall dump, builder, dan jadwal sesi
+│   └── appsettings.json          # Loot filter, wall reserve, combat, and session settings
+├── scripts/
+│   ├── bump-version.ps1          # Automated SemVer bump + CHANGELOG updater
+│   └── publish-release.ps1       # Local single-file win-x64 packager + GitHub Release publisher
 ├── src/
-│   ├── AutoFarmCoc.Core/         # Engine FSM, Vision/OCR, EconomyPlanner, Win32 GPG Driver
-│   └── AutoFarmCoc.Cli/          # Aplikasi CLI Spectre.Console (autofarm)
-└── tests/
-    └── AutoFarmCoc.Tests/        # Unit & integration tests (xUnit + OpenCvSharp4)
+│   ├── Clara.Core/               # FSM engine, OpenCV vision/OCR, EconomyPlanner, Win32 driver
+│   └── Clara.Cli/                # Spectre.Console CLI (clara.exe) with embedded terminal emblem
+├── tests/
+│   └── Clara.Tests/              # xUnit test suite covering economy, OCR, vision, and FSM
+├── CHANGELOG.md
+├── Directory.Build.props
+└── VERSION
 ```
 
-## Catatan Risiko
+## Disclaimer
 
-Otomasi pihak ketiga melanggar Ketentuan Layanan Supercell. Walaupun tool ini hanya membaca piksel jendela desktop luar tanpa menyentuh memori atau paket jaringan game, risiko penangguhan akun tetap tanggung jawab pengguna sepenuhnya. Gunakan jeda sesi (`session`) yang wajar.
+Third-party automation violates the Supercell Terms of Service. Although CLARA interacts exclusively through external desktop window pixels and standard mouse events without reading process memory or network traffic, using automation carries account suspension risk at your own discretion. Keep randomized session breaks enabled.
