@@ -1,0 +1,183 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using AutoFarmCoc.Core.Primitives;
+
+namespace AutoFarmCoc.Core.Config;
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum LootFilterMode
+{
+    Any,
+    GoldAndElixir
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum CombatStrategy
+{
+    CollectorRing,
+    FourSideSpam
+}
+
+public sealed record BotConfig
+{
+    public string WindowTitle { get; init; } = "Clash of Clans";
+    public int CanonicalWidth { get; init; } = 1280;
+    public int CanonicalHeight { get; init; } = 720;
+    public string TemplatesDirectory { get; init; } = "assets/templates";
+    public string DigitsDirectory { get; init; } = "assets/digits";
+    public string LogsDirectory { get; init; } = "logs";
+    public double TemplateMatchThreshold { get; init; } = 0.82;
+    public int MaxConsecutiveUnknownScreens { get; init; } = 6;
+    public LootFilterConfig LootFilter { get; init; } = new();
+    public EconomyConfig Economy { get; init; } = new();
+    public CombatConfig Combat { get; init; } = new();
+    public SessionConfig Session { get; init; } = new();
+    public RoiLayoutConfig Rois { get; init; } = new();
+
+    public void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(WindowTitle))
+        {
+            throw new ArgumentException("WindowTitle cannot be empty.", nameof(WindowTitle));
+        }
+
+        if (CanonicalWidth <= 0 || CanonicalHeight <= 0)
+        {
+            throw new ArgumentException("Canonical dimensions must be positive.");
+        }
+
+        if (LootFilter.MaxNextCount <= 0)
+        {
+            throw new ArgumentException("LootFilter.MaxNextCount must be greater than zero.");
+        }
+
+        if (Session.MinActiveMinutes <= 0 || Session.MinActiveMinutes > Session.MaxActiveMinutes)
+        {
+            throw new ArgumentException("Session.MinActiveMinutes must be positive and not exceed MaxActiveMinutes.");
+        }
+
+        if (Session.MinBreakMinutes < 0 || Session.MinBreakMinutes > Session.MaxBreakMinutes)
+        {
+            throw new ArgumentException("Session.MinBreakMinutes cannot exceed MaxBreakMinutes.");
+        }
+
+        if (Economy.WallDumpGoldThreshold <= Economy.MinimumReserveGold)
+        {
+            throw new ArgumentException("Economy.WallDumpGoldThreshold must exceed MinimumReserveGold so matchmaking gold stays protected.");
+        }
+
+        if (Economy.WallDumpElixirThreshold <= Economy.MinimumReserveElixir)
+        {
+            throw new ArgumentException("Economy.WallDumpElixirThreshold must exceed MinimumReserveElixir.");
+        }
+    }
+}
+
+public sealed record LootFilterConfig
+{
+    public long MinGold { get; init; } = 600_000;
+    public long MinElixir { get; init; } = 600_000;
+    public long MinDarkElixir { get; init; } = 5_000;
+    public long MinCombinedGoldElixir { get; init; } = 1_300_000;
+    public LootFilterMode Mode { get; init; } = LootFilterMode.Any;
+    public int MaxNextCount { get; init; } = 40;
+}
+
+public sealed record EconomyConfig
+{
+    public bool EnableWallDump { get; init; } = true;
+    public bool ReserveBuilderForWalls { get; init; } = true;
+    public long WallDumpGoldThreshold { get; init; } = 8_000_000;
+    public long WallDumpElixirThreshold { get; init; } = 8_000_000;
+    // Matchmaking Next costs gold per skip; never drain below this floor.
+    public long MinimumReserveGold { get; init; } = 1_000_000;
+    public long MinimumReserveElixir { get; init; } = 1_000_000;
+    public bool EnableAutoBuildingUpgrade { get; init; } = true;
+    public long BuildingUpgradeMinGold { get; init; } = 4_000_000;
+    public long BuildingUpgradeMinElixir { get; init; } = 4_000_000;
+    public long StorageFullGoldThreshold { get; init; } = 11_000_000;
+    public long StorageFullElixirThreshold { get; init; } = 11_000_000;
+}
+
+public sealed record CombatConfig
+{
+    public CombatStrategy Strategy { get; init; } = CombatStrategy.CollectorRing;
+    public int TroopSlotCount { get; init; } = 2;
+    public int DropsPerRound { get; init; } = 24;
+    public bool DeployHeroes { get; init; } = true;
+    public int EarlyEndBattleIdleSeconds { get; init; } = 10;
+    public int MaxBattleDurationSeconds { get; init; } = 150;
+}
+
+public sealed record SessionConfig
+{
+    public int MinActiveMinutes { get; init; } = 42;
+    public int MaxActiveMinutes { get; init; } = 68;
+    public int MinBreakMinutes { get; init; } = 15;
+    public int MaxBreakMinutes { get; init; } = 28;
+}
+
+// Regions of interest normalized to a 1280x720 Clash of Clans viewport.
+public sealed record RoiLayoutConfig
+{
+    public Rect2D VillageBuilderCount { get; init; } = new(545, 18, 95, 34);
+    public Rect2D VillageGold { get; init; } = new(1025, 20, 195, 32);
+    public Rect2D VillageElixir { get; init; } = new(1025, 72, 195, 32);
+    public Rect2D VillageDarkElixir { get; init; } = new(1055, 124, 165, 32);
+
+    public Rect2D EnemyGold { get; init; } = new(68, 76, 175, 32);
+    public Rect2D EnemyElixir { get; init; } = new(68, 118, 175, 32);
+    public Rect2D EnemyDarkElixir { get; init; } = new(68, 160, 155, 32);
+
+    public Rect2D AttackButton { get; init; } = new(24, 592, 124, 102);
+    public Rect2D FindMatchButton { get; init; } = new(896, 470, 250, 92);
+    public Rect2D NextBaseButton { get; init; } = new(1110, 505, 145, 78);
+    public Rect2D EndBattleButton { get; init; } = new(28, 526, 138, 54);
+    public Rect2D ConfirmSurrenderButton { get; init; } = new(665, 430, 175, 65);
+    public Rect2D ReturnHomeButton { get; init; } = new(552, 598, 176, 66);
+    public Rect2D BuilderIconButton { get; init; } = new(530, 12, 125, 44);
+    public Rect2D ArmyBarFirstSlot { get; init; } = new(190, 610, 82, 92);
+    public int ArmySlotStepX { get; init; } = 92;
+}
+
+public static class BotConfigLoader
+{
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+
+    public static BotConfig LoadOrCreateDefault(string path)
+    {
+        if (!File.Exists(path))
+        {
+            var defaultConfig = new BotConfig();
+            defaultConfig.Validate();
+            Save(path, defaultConfig);
+            return defaultConfig;
+        }
+
+        var json = File.ReadAllText(path);
+        var config = JsonSerializer.Deserialize<BotConfig>(json, SerializerOptions)
+            ?? throw new InvalidOperationException($"Failed to deserialize BotConfig from '{path}'.");
+
+        config.Validate();
+        return config;
+    }
+
+    public static void Save(string path, BotConfig config)
+    {
+        config.Validate();
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var json = JsonSerializer.Serialize(config, SerializerOptions);
+        File.WriteAllText(path, json);
+    }
+}

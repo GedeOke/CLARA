@@ -4,6 +4,8 @@ obj/
 out/
 publish/
 TestResults/
+.nuget/
+.dotnet-home/
 *.user
 *.suo
 
