@@ -67,11 +67,11 @@ try {
         git push origin main
         git push origin $tag
 
-        $releaseExists = $false
-        gh release view $tag *> $null
-        if ($LASTEXITCODE -eq 0) {
-            $releaseExists = $true
-        }
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $null = & gh release view $tag 2>&1
+        $releaseExists = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $prevEap
 
         if ($releaseExists) {
             gh release upload $tag $zipPath --clobber
