@@ -322,6 +322,116 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.InRange(found.Value.Y, 340, 405);
     }
 
+    [Fact]
+    public async Task RunStepAsync_WallDrainMode_ChainsMultipleWallsUntilDrainedThenResumesFarming()
+    {
+        var config = CreateTestConfig() with
+        {
+            Economy = new EconomyConfig
+            {
+                EnableWallDump = true,
+                EnableWallDrainMode = true,
+                WallDumpGoldThreshold = 16_000_000,
+                WallDumpElixirThreshold = 16_000_000,
+                WallDrainStopGold = 2_000_000,
+                WallDrainStopElixir = 2_000_000,
+                MinimumReserveGold = 1_000_000,
+                MinimumReserveElixir = 1_000_000,
+                EnableAutoBuildingUpgrade = false
+            }
+        };
+        var fakeDriver = new ScriptedFakeDriver();
+
+        // 1. HomeVillage with 16.5M Elixir -> enters WallDrainMode and opens Builder menu.
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "3 000 000", elixir: "16 500 000", dark: "40 000", builders: "2/5"));
+
+        // 2. Wall #1 inside open drawer -> fresh frame with Elixir button -> upgrades wall #1.
+        fakeDriver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.UpgradeElixirButton, 775, 588)));
+
+        // 3. Drawer stays open -> chains Wall #2 immediately WITHOUT returning to HomeVillage!
+        fakeDriver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.UpgradeElixirButton, 775, 588)));
+
+        // 4. Drawer stays open but now no affordable upgrade button -> exits WallDrainMode & closes drawer.
+        fakeDriver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
+        fakeDriver.EnqueueFrame(BuildFrame());
+
+        // 5. Back on HomeVillage with 1.5M Gold / 1.5M Elixir -> resumes farming (Attack)!
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "1 500 000", elixir: "1 500 000", dark: "40 000", builders: "2/5"));
+
+        var now = new DateTimeOffset(2026, 12, 14, 17, 0, 0, TimeSpan.Zero);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(61)),
+            new SessionScheduler(config.Session, new Random(61), now),
+            () => now);
+
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.CompletedWallDump, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.CompletedWallDump, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.ClosedBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(2, engine.Stats.WallsUpgraded);
+    }
+
+    [Fact]
+    public void IsArmySlotGreyedOut_DetectsDesaturatedEmptyCardVsColoredTroopCard()
+    {
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(40, 80, 40));
+        var activeSlot = new Rect2D(252, 626, 70, 86);
+        var greySlot = new Rect2D(328, 626, 70, 86);
+
+        // Active Electro Dragon card: vivid blue.
+        Cv2.Rectangle(frame, new Rect(activeSlot.X, activeSlot.Y, activeSlot.Width, activeSlot.Height), new Scalar(230, 120, 40), -1);
+        // Exhausted / empty Siege card: greyscale.
+        Cv2.Rectangle(frame, new Rect(greySlot.X, greySlot.Y, greySlot.Width, greySlot.Height), new Scalar(95, 97, 96), -1);
+
+        Assert.False(AutoFarmEngine.IsArmySlotGreyedOut(frame, activeSlot));
+        Assert.True(AutoFarmEngine.IsArmySlotGreyedOut(frame, greySlot));
+    }
+
+    [Fact]
+    public void AdjustPointOutsideRedZone_PushesPointOutwardWhenRedBoundaryDetected()
+    {
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(50, 140, 60));
+        var candidate = new Point2D(900, 220);
+
+        // Clean green grass -> point unchanged.
+        Assert.Equal(candidate, AutoFarmEngine.AdjustPointOutsideRedZone(frame, candidate));
+
+        // Paint bright red no-deploy boundary over candidate -> pushed outward (larger X, smaller Y).
+        Cv2.Rectangle(frame, new Rect(890, 210, 20, 20), new Scalar(40, 40, 235), -1);
+        var adjusted = AutoFarmEngine.AdjustPointOutsideRedZone(frame, candidate);
+        Assert.True(adjusted.X > candidate.X);
+        Assert.True(adjusted.Y < candidate.Y);
+    }
+
+    [Fact]
+    public void IsButtonCostUnaffordableRed_RejectsRedCostPixelsAndAllowsWhiteCostPixels()
+    {
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(50, 50, 50));
+        var whiteBtn = new Rect2D(675, 588, 72, 44);
+        var redBtn = new Rect2D(775, 588, 72, 44);
+
+        Cv2.Rectangle(frame, new Rect(690, 600, 40, 18), new Scalar(250, 250, 250), -1);
+        Cv2.Rectangle(frame, new Rect(790, 600, 40, 18), new Scalar(60, 60, 235), -1);
+
+        Assert.False(AutoFarmEngine.IsButtonCostUnaffordableRed(frame, whiteBtn));
+        Assert.True(AutoFarmEngine.IsButtonCostUnaffordableRed(frame, redBtn));
+    }
+
     private BotConfig CreateTestConfig() => new()
     {
         TemplatesDirectory = _templatesDir,

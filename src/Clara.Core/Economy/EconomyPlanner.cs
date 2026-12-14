@@ -17,7 +17,7 @@ public readonly record struct EconomyDecision(
 
 public static class EconomyPlanner
 {
-    public static EconomyDecision Decide(VillageResources resources, EconomyConfig config)
+    public static EconomyDecision Decide(VillageResources resources, EconomyConfig config, bool wallDrainActive = false)
     {
         if (resources.Gold <= 0 && resources.Elixir <= 0)
         {
@@ -37,9 +37,16 @@ public static class EconomyPlanner
 
         if (config.EnableWallDump)
         {
-            var goldReadyForWall = resources.Gold >= config.WallDumpGoldThreshold &&
+            var goldTrigger = wallDrainActive && config.EnableWallDrainMode
+                ? Math.Max(config.WallDrainStopGold, config.MinimumReserveGold)
+                : config.WallDumpGoldThreshold;
+            var elixirTrigger = wallDrainActive && config.EnableWallDrainMode
+                ? Math.Max(config.WallDrainStopElixir, config.MinimumReserveElixir)
+                : config.WallDumpElixirThreshold;
+
+            var goldReadyForWall = resources.Gold >= goldTrigger &&
                                    resources.Gold > config.MinimumReserveGold;
-            var elixirReadyForWall = resources.Elixir >= config.WallDumpElixirThreshold &&
+            var elixirReadyForWall = resources.Elixir >= elixirTrigger &&
                                      resources.Elixir > config.MinimumReserveElixir;
 
             if (goldReadyForWall || elixirReadyForWall)
@@ -48,10 +55,14 @@ public static class EconomyPlanner
                 var elixirSurplus = elixirReadyForWall ? resources.Elixir - config.MinimumReserveElixir : -1;
                 var currency = goldSurplus >= elixirSurplus ? ResourceCurrency.Gold : ResourceCurrency.Elixir;
 
+                var reason = wallDrainActive && config.EnableWallDrainMode
+                    ? $"Draining {currency} into walls until below reserve floor."
+                    : $"Surplus {currency} above wall dump threshold.";
+
                 return new EconomyDecision(
                     EconomyActionKind.DumpToWall,
                     currency,
-                    $"Surplus {currency} above wall dump threshold.");
+                    reason);
             }
         }
 

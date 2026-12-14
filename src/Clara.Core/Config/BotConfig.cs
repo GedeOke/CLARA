@@ -103,9 +103,13 @@ public sealed record LootFilterConfig
 public sealed record EconomyConfig
 {
     public bool EnableWallDump { get; init; } = true;
+    public bool EnableWallDrainMode { get; init; } = false;
     public bool ReserveBuilderForWalls { get; init; } = true;
     public long WallDumpGoldThreshold { get; init; } = 8_000_000;
     public long WallDumpElixirThreshold { get; init; } = 8_000_000;
+    public long WallDrainStopGold { get; init; } = 2_000_000;
+    public long WallDrainStopElixir { get; init; } = 2_000_000;
+    public int MaxWallsPerDrainSession { get; init; } = 12;
     // Matchmaking Next costs gold per skip; never drain below this floor.
     public long MinimumReserveGold { get; init; } = 1_000_000;
     public long MinimumReserveElixir { get; init; } = 1_000_000;
@@ -121,7 +125,9 @@ public sealed record CombatConfig
     public CombatStrategy Strategy { get; init; } = CombatStrategy.CollectorRing;
     public int TroopSlotCount { get; init; } = 2;
     public int DropsPerRound { get; init; } = 24;
+    public int MaxDeployWaves { get; init; } = 3;
     public bool DeployHeroes { get; init; } = true;
+    public bool TriggerHeroAbilities { get; init; } = true;
     public int PickRewardCardIndex { get; init; } = 1;
     public int EarlyEndBattleIdleSeconds { get; init; } = 10;
     public int MaxBattleDurationSeconds { get; init; } = 150;
