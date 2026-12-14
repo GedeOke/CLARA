@@ -113,7 +113,16 @@ public sealed partial class VillageStore : IDisposable, IForecastRepository
     public Forecast Save(Scenario scenario)
     {
         var forecast = new Forecast(NewId(), Now, Planner.Revision, scenario, Planner.Compare(scenario));
-        Atomic(() => Append(forecast.Id, scenario.VillageId, "forecast", scenario.AsOfUtc.ToUnixTimeSeconds(), forecast));
+        Atomic(() =>
+        {
+            if (scenario.EvidenceIds is { Length: > 0 } ids)
+            {
+                var snapshot = Snapshot(scenario.VillageId, Math.Min(Now, scenario.AsOfUtc.ToUnixTimeSeconds()));
+                if (ids.Length != 1 || ids[0] != snapshot.Selected?.Id)
+                    throw new InvalidDataException("Expected the selected inventory ID for this village and scenario time.");
+            }
+            Append(forecast.Id, scenario.VillageId, "forecast", scenario.AsOfUtc.ToUnixTimeSeconds(), forecast);
+        });
         return forecast;
     }
 

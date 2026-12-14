@@ -10,7 +10,7 @@ Use the [design and fixtures](../specs/2026-12-14-clara-village-intelligence-des
 
 - [x] Add PlannerTests for the four-hour gap, uncertainty and reserve boundaries. Implement scenario validation and scheduling, then expose plan.
 - [x] Add history tests for reopening, revisions, isolation and schema recovery. Implement the SQLite repository, history and explain.
-- [ ] Add public-format export and crop tests. Implement atomic intake, conflict resolution and inspect.
+- [x] Add public-format export and crop tests. Implement atomic intake, conflict resolution and inspect.
 - [ ] Add outcome tests for alignment, exclusion and history cutoffs. Implement evaluation, document examples and verify simulator compatibility.
 
 Ruling: use additive minor releases per README because the original configuration and commands remain compatible. CLARA 2.0 is the design name.

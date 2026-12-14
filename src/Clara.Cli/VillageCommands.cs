@@ -1,3 +1,7 @@
+using OpenCvSharp;
+using Clara.Core.Vision;
+using Clara.Core.Config;
+using Clara.Core.Primitives;
 using System.Text.Json;
 using Clara.Core.Planning;
 using Spectre.Console.Cli;
@@ -6,6 +10,9 @@ public static class VillageCommands
 {
     public static void Register(IConfigurator cfg)
     {
+        cfg.AddCommand<ImportCommand>("import").WithDescription("Import a saved village export.");
+        cfg.AddCommand<SnapshotCommand>("snapshot").WithDescription("View or confirm an inventory snapshot.");
+        cfg.AddCommand<InspectCommand>("inspect").WithDescription("Read resource candidates from a saved screenshot.");
         cfg.AddCommand<HistoryCommand>("history").WithDescription("Read a village's saved forecasts.");
         cfg.AddCommand<ExplainCommand>("explain").WithDescription("Show a frozen forecast and its inputs.");
         cfg.AddCommand<ForgetCommand>("forget").WithDescription("Delete a village locally with explicit confirmation.");
@@ -95,5 +102,71 @@ public class ForgetCommand : Command<ForgetSettings>
         using var db = settings.Open();
         db.Delete(settings.Village);
         return VillageCommands.Print(new { deleted = settings.Village });
+    }
+}
+
+public class ImportSettings : StoreSettings
+{
+    [CommandOption("--file <FILE>")]
+    public required string FileName { get; init; }
+}
+
+public class ImportCommand : Command<ImportSettings>
+{
+    public override int Execute(CommandContext context, ImportSettings settings)
+    {
+        using var db = settings.Open();
+        return VillageCommands.Print(db.Import(File.ReadAllText(settings.FileName)));
+    }
+}
+
+public class SnapshotSettings : VillageSettings
+{
+    [CommandOption("--select <ID>")]
+    public string? Select { get; init; }
+}
+
+public class SnapshotCommand : Command<SnapshotSettings>
+{
+    public override int Execute(CommandContext context, SnapshotSettings settings)
+    {
+        using var db = settings.Open();
+        if (settings.Select != null) return VillageCommands.Print(db.Resolve(settings.Village, settings.Select));
+        return VillageCommands.Print(db.Snapshot(settings.Village));
+    }
+}
+
+public class InspectSettings : CommandSettings
+{
+    [CommandOption("--image <FILE>")]
+    public required string Image { get; init; }
+
+    [CommandOption("--crop")]
+    public bool Crop { get; init; }
+
+    [CommandOption("--digits <DIR>")]
+    public string? Digits { get; init; }
+}
+
+public class InspectCommand : Command<InspectSettings>
+{
+    public override int Execute(CommandContext context, InspectSettings settings)
+    {
+        using var image = Cv2.ImRead(settings.Image, ImreadModes.Color);
+        if (image.Empty()) throw new InvalidDataException("Unreadable image.");
+        using var reader = new CocDigitReader(settings.Digits);
+        if (settings.Crop) return VillageCommands.Print(reader.Inspect(image));
+        if (image.Width * 9 != image.Height * 16)
+            throw new InvalidDataException("Expected a 16:9 Home Village screenshot or use --crop for one counter.");
+        using var frame = new Mat();
+        Cv2.Resize(image, frame, new Size(1280,720));
+        var layout = new RoiLayoutConfig();
+        object Read(Rect2D area)
+        {
+            using var crop = new Mat(frame, new Rect(area.X, area.Y, area.Width, area.Height));
+            return new { area, reading = reader.Inspect(crop) };
+        }
+        return VillageCommands.Print(new { reader = "glyph-iou-v1", gold = Read(layout.VillageGold),
+            elixir = Read(layout.VillageElixir), dark = Read(layout.VillageDarkElixir) });
     }
 }

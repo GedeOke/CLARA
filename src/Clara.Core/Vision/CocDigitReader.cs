@@ -32,6 +32,35 @@ public sealed class CocDigitReader : IDisposable
             ("customOverrides", customLoaded));
     }
 
+    public record Inspection(string Status, long? Value, double MinimumScore, int Glyphs);
+
+    public Inspection Inspect(Mat crop)
+    {
+        if (crop.Empty()) return new("missing", null, 0, 0);
+        using var mask = ExtractWhiteGlyphMask(crop, false);
+        var boxes = SegmentGlyphBoxes(mask);
+        if (boxes.Count == 0) return new("missing", null, 0, 0);
+        var text = new StringBuilder();
+        var minimum = 1.0;
+        foreach (var box in boxes)
+        {
+            if (box.X == 0 || box.Y == 0 || box.Right == crop.Width || box.Bottom == crop.Height)
+                return new("clipped", null, 0, boxes.Count);
+            using var glyph = new Mat(mask, box);
+            using var normalized = NormalizeBinaryGlyph(glyph);
+            var best = _glyphTemplates.Where(g => char.IsAsciiDigit(g.Key))
+                .Select(g => (Digit: g.Key, Score: ComputeBinaryIoU(normalized, g.Value)))
+                .OrderByDescending(g => g.Score).Take(2).ToArray();
+            minimum = Math.Min(minimum, best[0].Score);
+            if (minimum < 0.5 || best[0].Score - best[1].Score < 0.05)
+                return new("ambiguous", null, minimum, boxes.Count);
+            text.Append(best[0].Digit);
+        }
+        return long.TryParse(text.ToString(), out var number)
+            ? new("candidate", number, minimum, boxes.Count)
+            : new("overflow", null, minimum, boxes.Count);
+    }
+
     public long ReadNumber(Mat bgrRoi, bool allowTintedLoot = false)
     {
         var text = ReadTokens(bgrRoi, allowSlash: false, allowTintedLoot, out var boxCount);
