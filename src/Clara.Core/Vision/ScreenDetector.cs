@@ -33,6 +33,10 @@ public static class ScreenTemplateNames
     public const string EndBattleButton = "end_battle_btn.png";
     public const string SurrenderButton = "surrender_btn.png";
     public const string BuilderMenuHeader = "builder_menu_header.png";
+    public const string WallTitle = "wall_title.png";
+    public const string WallConfirm = "wall_confirm.png";
+    public const string WallGold = "wall_gold.png";
+    public const string WallElixir = "wall_elixir.png";
     public const string WallUpgradeRow = "wall_upgrade_row.png";
     public const string UpgradeGoldButton = "upgrade_gold_btn.png";
     public const string UpgradeElixirButton = "upgrade_elixir_btn.png";
@@ -54,6 +58,10 @@ public static class ScreenTemplateNames
         ReturnHomeButton,
         BuilderMenuHeader,
         WallUpgradeRow,
+        WallTitle,
+        WallConfirm,
+        WallGold,
+        WallElixir,
         UpgradeGoldButton,
         UpgradeElixirButton
     ];

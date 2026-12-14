@@ -17,6 +17,17 @@ public readonly record struct EconomyDecision(
 
 public static class EconomyPlanner
 {
+    public static ResourceCurrency WallPayment(long gold, long elixir, long price, EconomyConfig config, bool draining)
+    {
+        if (!config.EnableWallDump || price <= 0) return ResourceCurrency.None;
+        var goldFloor = Math.Max(0, Math.Max(config.MinimumReserveGold, draining ? config.WallDrainStopGold : 0));
+        var elixirFloor = Math.Max(0, Math.Max(config.MinimumReserveElixir, draining ? config.WallDrainStopElixir : 0));
+        var canGold = gold >= price && gold - price >= goldFloor && (draining || gold >= config.WallDumpGoldThreshold);
+        var canElixir = elixir >= price && elixir - price >= elixirFloor && (draining || elixir >= config.WallDumpElixirThreshold);
+        if (canGold && (!canElixir || gold - goldFloor >= elixir - elixirFloor)) return ResourceCurrency.Gold;
+        return canElixir ? ResourceCurrency.Elixir : ResourceCurrency.None;
+    }
+
     public static EconomyDecision Decide(VillageResources resources, EconomyConfig config, bool wallDrainActive = false)
     {
         if (resources.Gold <= 0 && resources.Elixir <= 0)

@@ -1104,6 +1104,7 @@ public sealed class SimulateCommand : AsyncCommand<SimulateSettings>
             var simConfig = baseConfig with
             {
                 TemplatesDirectory = tempTemplates,
+                Economy = baseConfig.Economy with { MaxWallsPerDrainSession = 1 },
                 Combat = baseConfig.Combat with { EarlyEndBattleIdleSeconds = 2 }
             };
 

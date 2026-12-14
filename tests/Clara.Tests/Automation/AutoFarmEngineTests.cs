@@ -36,7 +36,8 @@ public sealed class AutoFarmEngineTests : IDisposable
             ScreenTemplateNames.BuilderMenuHeader,
             ScreenTemplateNames.WallUpgradeRow,
             ScreenTemplateNames.UpgradeGoldButton,
-            ScreenTemplateNames.UpgradeElixirButton
+            ScreenTemplateNames.UpgradeElixirButton,
+            ScreenTemplateNames.WallTitle, ScreenTemplateNames.WallConfirm, ScreenTemplateNames.WallGold, ScreenTemplateNames.WallElixir
         ];
 
         for (var i = 0; i < names.Length; i++)
@@ -72,12 +73,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         // 2. Home Village with 9.5M Gold and 1/5 builders -> engine opens Builder Menu for Wall Dump.
         fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "9 500 000", elixir: "5 000 000", dark: "40 000", builders: "1/5"));
 
-        // 3. Builder Suggestion Menu -> engine taps wall row, then re-captures fresh frame for gold wall upgrade button.
-        fakeDriver.EnqueueFrame(BuildFrame(
-            (ScreenTemplateNames.BuilderMenuHeader, 520, 70),
-            (ScreenTemplateNames.WallUpgradeRow, 520, 210)));
-        fakeDriver.EnqueueFrame(BuildFrame(
-            (ScreenTemplateNames.UpgradeGoldButton, 620, 480)));
+        QueueWall(fakeDriver, true, "9500000", "5000000", "9495000", "5000000");
 
         // 4. Back in Home Village with 5.5M Gold and 1/5 builders -> reserved builder stays free, opens Attack Menu.
         fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "5 500 000", elixir: "5 000 000", dark: "40 000", builders: "1/5"));
@@ -161,17 +157,10 @@ public sealed class AutoFarmEngineTests : IDisposable
         var config = CreateTestConfig();
         var fakeDriver = new ScriptedFakeDriver();
 
-        // Home Village with capped Elixir -> triggers DumpToWall (Elixir).
-        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "4 600 000", elixir: "18 000 000", dark: "46 000", builders: "2/5"));
+        // Home Village above the Elixir threshold.
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "4 600 000", elixir: "9 500 000", dark: "46 000", builders: "2/5"));
 
-        // Drawer open: only header + wall row visible (no upgrade button yet).
-        fakeDriver.EnqueueFrame(BuildFrame(
-            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
-            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
-
-        // Fresh frame after tapping Wall row: bottom-bar Elixir upgrade button appears.
-        fakeDriver.EnqueueFrame(BuildFrame(
-            (ScreenTemplateNames.UpgradeElixirButton, 775, 588)));
+        QueueWall(fakeDriver, false, "4600000", "9500000", "4600000", "9495000");
 
         var now = new DateTimeOffset(2026, 12, 14, 15, 0, 0, TimeSpan.Zero);
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
@@ -188,7 +177,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
         var wallReport = await engine.RunStepAsync();
 
-        Assert.Equal(EngineStepOutcome.CompletedWallDump, wallReport.Outcome);
+        Assert.True(wallReport.Outcome == EngineStepOutcome.CompletedWallDump, wallReport.Detail);
         Assert.Equal(1, engine.Stats.WallsUpgraded);
         Assert.Equal(0, fakeDriver.EscapeCalls);
         Assert.Equal(4, fakeDriver.Taps.Count);
@@ -347,7 +336,7 @@ public sealed class AutoFarmEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task RunStepAsync_WallDrainMode_ChainsMultipleWallsUntilDrainedThenResumesFarming()
+    public async Task WallDrainRechecksCurrencyAndResumesAtVisitLimit()
     {
         var config = CreateTestConfig() with
         {
@@ -355,8 +344,9 @@ public sealed class AutoFarmEngineTests : IDisposable
             {
                 EnableWallDump = true,
                 EnableWallDrainMode = true,
-                WallDumpGoldThreshold = 16_000_000,
-                WallDumpElixirThreshold = 16_000_000,
+                WallDumpGoldThreshold = 8_000_000,
+                WallDumpElixirThreshold = 8_000_000,
+                MaxWallsPerDrainSession = 2,
                 WallDrainStopGold = 2_000_000,
                 WallDrainStopElixir = 2_000_000,
                 MinimumReserveGold = 1_000_000,
@@ -366,29 +356,12 @@ public sealed class AutoFarmEngineTests : IDisposable
         };
         var fakeDriver = new ScriptedFakeDriver();
 
-        // 1. HomeVillage with 16.5M Elixir -> enters WallDrainMode and opens Builder menu.
-        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "3 000 000", elixir: "16 500 000", dark: "40 000", builders: "2/5"));
+        fakeDriver.EnqueueFrame(BuildHomeFrame("9500000", "9500000", "40000", "2/5"));
+        QueueWall(fakeDriver, true, "9500000", "9500000", "9495000", "9500000");
+        QueueWall(fakeDriver, false, "9495000", "9500000", "9495000", "9495000");
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56)));
+        fakeDriver.EnqueueFrame(BuildHomeFrame("9495000", "9495000", "40000", "2/5"));
 
-        // 2. Wall #1 inside open drawer -> fresh frame with Elixir button -> upgrades wall #1.
-        fakeDriver.EnqueueFrame(BuildFrame(
-            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
-            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
-        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.UpgradeElixirButton, 775, 588)));
-
-        // 3. Drawer stays open -> chains Wall #2 immediately WITHOUT returning to HomeVillage!
-        fakeDriver.EnqueueFrame(BuildFrame(
-            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
-            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
-        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.UpgradeElixirButton, 775, 588)));
-
-        // 4. Drawer stays open but now no affordable upgrade button -> exits WallDrainMode & closes drawer.
-        fakeDriver.EnqueueFrame(BuildFrame(
-            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
-            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
-        fakeDriver.EnqueueFrame(BuildFrame());
-
-        // 5. Back on HomeVillage with 1.5M Gold / 1.5M Elixir -> resumes farming (Attack)!
-        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "1 500 000", elixir: "1 500 000", dark: "40 000", builders: "2/5"));
 
         var now = new DateTimeOffset(2026, 12, 14, 17, 0, 0, TimeSpan.Zero);
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
@@ -608,6 +581,67 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(EngineStepOutcome.ReturnedHome, (await engine.RunStepAsync()).Outcome);
         Assert.Equal(0, engine.Stats.TotalGoldLooted);
         Assert.Equal(1, engine.Stats.RaidsCompleted);
+    }
+
+    [Theory]
+    [InlineData(4000000, 3000000, 2000000, "Gold")]
+    [InlineData(3999999, 4000000, 2000000, "Elixir")]
+    [InlineData(3999999, 3999999, 2000000, "None")]
+    [InlineData(18000000, 18000000, 0, "None")]
+    public void WallQuoteRespectsReserve(long gold, long elixir, long price, string expected)
+    {
+        var config = new EconomyConfig { EnableWallDrainMode = true };
+        Assert.Equal(expected, Clara.Core.Economy.EconomyPlanner.WallPayment(gold, elixir, price, config, true).ToString());
+    }
+
+    [Theory]
+    [InlineData("wrong currency")]
+    [InlineData("missing currency")]
+    [InlineData("other resource changed")]
+    [InlineData("wrong price")]
+    [InlineData("missing title")]
+    [InlineData("unchanged balance")]
+    public async Task WallRequiresMatchingDialogAndExactDebit(string failure)
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildHomeFrame("9500000", "9500000", "40000", "1/5"));
+        QueueWall(driver, true, "9500000", "9500000", "9495000", "9500000", failure);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        var result = await engine.RunStepAsync();
+        Assert.True(result.StopRun);
+        Assert.Equal(0, engine.Stats.WallsUpgraded);
+        Assert.Equal(failure is "unchanged balance" or "other resource changed" ? 1 : 0,
+            driver.Taps.Count(p => config.Rois.UpgradeConfirmButton.Contains(p)));
+    }
+
+    private void QueueWall(ScriptedFakeDriver driver, bool gold, string g, string e, string afterG, string afterE,
+        string failure = "")
+    {
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 544)));
+        var selected = BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 544),
+            (ScreenTemplateNames.UpgradeGoldButton, 610, 560),
+            (ScreenTemplateNames.UpgradeElixirButton, 710, 560));
+        StampLabel(selected, new Rect2D(1160, 556, 98, 25), "5000");
+        StampLabel(selected, new Rect2D(745, 56, 170, 32), g);
+        StampLabel(selected, new Rect2D(745, 99, 170, 32), e);
+        driver.EnqueueFrame(selected);
+        var useGold = failure == "wrong currency" ? !gold : gold;
+        var modal = BuildFrame((failure == "missing title" ? ScreenTemplateNames.AttackButton : ScreenTemplateNames.WallTitle, 480, 74),
+            (ScreenTemplateNames.WallConfirm, 880, 591), (failure == "missing currency" ? ScreenTemplateNames.AttackButton :
+                useGold ? ScreenTemplateNames.WallGold : ScreenTemplateNames.WallElixir, 978, 631));
+        StampLabel(modal, new Rect2D(827, 630, 149, 36), failure == "wrong price" ? "6000" : "5000");
+        driver.EnqueueFrame(modal);
+        var after = BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56));
+        StampLabel(after, new Rect2D(745, 56, 170, 32), failure == "unchanged balance" ? g : afterG);
+        StampLabel(after, new Rect2D(745, 99, 170, 32), failure == "other resource changed" ? "9495000" : afterE);
+        driver.EnqueueFrame(after);
     }
 
     private BotConfig CreateTestConfig() => new()

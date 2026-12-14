@@ -18,6 +18,7 @@ public enum EngineStepOutcome
     PausedStorageFull,
     OpeningBuilderMenu,
     CompletedWallDump,
+    WallUpgradeStopped,
     CompletedBuildingUpgrade,
     ClosedBuilderMenu,
     OpeningAttackMenu,
@@ -217,6 +218,7 @@ public sealed class AutoFarmEngine
     {
         _currentNextCount = 0;
         _activeRaidInitialLoot = null;
+        _pendingEconomyDecision = default;
 
         if (ReadVillageResources(frame, out var attackOnly) is not { } resources)
         {
@@ -236,7 +238,7 @@ public sealed class AutoFarmEngine
         var economyDecision = EconomyPlanner.Decide(resources, _config.Economy, _wallDrainActive);
         if (_config.Economy.EnableWallDrainMode)
         {
-            if (economyDecision.Kind == EconomyActionKind.DumpToWall)
+            if (!_skipBuilderUntilNextRaid && economyDecision.Kind == EconomyActionKind.DumpToWall)
             {
                 _wallDrainActive = true;
             }
@@ -275,12 +277,11 @@ public sealed class AutoFarmEngine
                     "EconomyPlanner",
                     "BuilderSkippedCooldown",
                     ("decision", economyDecision.Kind),
-                    ("reason", "Previous builder action found no affordable upgrade; proceeding to attack."));
+                    ("reason", "Builder visit finished. Proceeding to attack."));
             }
             else
             {
                 _pendingEconomyDecision = economyDecision;
-                _wallsDrainedInVisit = 0;
                 await TapInsideAsync(_config.Rois.BuilderIconButton, ct);
                 await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
                 return new EngineStepReport(
@@ -309,30 +310,8 @@ public sealed class AutoFarmEngine
         _pendingEconomyDecision = new EconomyDecision(EconomyActionKind.None, ResourceCurrency.None, string.Empty);
 
         if (decision.Kind == EconomyActionKind.DumpToWall)
-        {
-            if (await TryExecuteWallDumpAsync(frame, decision.Currency, ct))
-            {
-                _skipBuilderUntilNextRaid = false;
-                _wallsDrainedInVisit++;
-
-                // In WallDrainMode, keep chaining walls inside the already-open drawer until resources drain or visit cap hits.
-                if (_config.Economy.EnableWallDrainMode &&
-                    _wallDrainActive &&
-                    _wallsDrainedInVisit < Math.Max(1, _config.Economy.MaxWallsPerDrainSession))
-                {
-                    _pendingEconomyDecision = decision;
-                }
-
-                return new EngineStepReport(
-                    EngineStepOutcome.CompletedWallDump,
-                    GameScreen.BuilderSuggestionMenu,
-                    $"Upgraded wall using {decision.Currency}.");
-            }
-
-            _wallDrainActive = false;
-            _skipBuilderUntilNextRaid = true;
-        }
-        else if (decision.Kind == EconomyActionKind.UpgradeSuggestedBuilding)
+            return await UpgradeWallAsync(frame, ct);
+        if (decision.Kind == EconomyActionKind.UpgradeSuggestedBuilding)
         {
             if (await TryExecuteBuildingUpgradeAsync(frame, decision.Currency, ct))
             {
@@ -355,64 +334,122 @@ public sealed class AutoFarmEngine
             "Closed builder menu.");
     }
 
-    private async Task<bool> TryExecuteWallDumpAsync(Mat initialFrame, ResourceCurrency currency, CancellationToken ct)
+    private EngineStepReport StopWall(string reason)
     {
-        Mat? scrolledFrame = null;
-        try
+        _skipBuilderUntilNextRaid = true;
+        _wallDrainActive = false;
+        return new EngineStepReport(EngineStepOutcome.WallUpgradeStopped,
+            GameScreen.BuilderSuggestionMenu, reason, true);
+    }
+
+    private async Task<EngineStepReport> UpgradeWallAsync(Mat initial, CancellationToken ct)
+    {
+        var policy = _config.Economy;
+        if (!policy.EnableWallDump || _wallsDrainedInVisit >= policy.MaxWallsPerDrainSession)
+            return await FinishWallsAsync("Wall limit reached.", ct);
+
+        using var drawer = initial.Clone();
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            var currentFrame = initialFrame;
-            for (var scrollAttempt = 0; scrollAttempt < 3; scrollAttempt++)
+            if (_detector.Detect(drawer).Screen != GameScreen.BuilderSuggestionMenu)
+                return StopWall("Builder menu disappeared.");
+            if (_detector.TryFindTemplate(drawer, ScreenTemplateNames.WallUpgradeRow, out var row,
+                    new Rect2D(970, 90, 250, 560)) && row.Bounds.Y <= 610)
             {
-                if (_detector.TryFindTemplate(currentFrame, ScreenTemplateNames.WallUpgradeRow, out var wallRow))
-                {
-                    await TapInsideAsync(wallRow.Bounds, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
-
-                    // Re-capture after tapping Wall x so the newly opened bottom-bar upgrade buttons are visible.
-                    using var postWallFrame = _driver.CaptureFrame();
-                    if (await TryTapCurrencyConfirmAsync(postWallFrame, currency, ct))
-                    {
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
-
-                        // On real game frames, inspect the "Upgrade Wall to Level X?" modal before tapping Confirm so red-cost buttons never trigger Spend Gems.
-                        if (HasRealFrameVariance(postWallFrame))
-                        {
-                            using var modalFrame = _driver.CaptureFrame();
-                            if (IsButtonCostUnaffordableRed(modalFrame, _config.Rois.UpgradeConfirmButton))
-                            {
-                                ClaraLog.Info("Engine", "WallUpgradeModalUnaffordableRed", ("currency", currency));
-                                await TapInsideAsync(_config.Rois.UpgradeModalCloseButton, ct);
-                                await _driver.DelayAsync(_humanizer.NextDelayMs(350, 550), ct);
-                                return false;
-                            }
-                        }
-
-                        await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
-                        Stats.WallsUpgraded++;
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(450, 800), ct);
-                        return true;
-                    }
-
-                    ClaraLog.Warn("Engine", "WallUpgradeButtonNotFound", ("currency", currency));
-                    return false;
-                }
-
-                if (scrollAttempt < 2)
-                {
-                    await _driver.SwipeAsync(new Point2D(1120, 560), new Point2D(1120, 260), 320, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(350, 550), ct);
-                    scrolledFrame?.Dispose();
-                    scrolledFrame = _driver.CaptureFrame();
-                    currentFrame = scrolledFrame;
-                }
+                await TapInsideAsync(row.Bounds, ct);
+                await _driver.DelayAsync(1150, ct);
+                return await UpgradeSelectedWallAsync(ct);
             }
+            if (attempt == 3) break;
+            await _driver.SwipeAsync(new Point2D(1120, 560), new Point2D(1120, 260), 320, ct);
+            await _driver.DelayAsync(950, ct);
+            using var next = _driver.CaptureFrame();
+            next.CopyTo(drawer);
+        }
+        return await FinishWallsAsync("No wall available.", ct);
+    }
 
-            return false;
-        }
-        finally
+    private async Task<EngineStepReport> FinishWallsAsync(string reason, CancellationToken ct)
+    {
+        _wallDrainActive = false;
+        _skipBuilderUntilNextRaid = true;
+        await TapInsideAsync(_config.Rois.BuilderMenuCloseButton, ct);
+        await _driver.DelayAsync(700, ct);
+        return new EngineStepReport(EngineStepOutcome.ClosedBuilderMenu, GameScreen.BuilderSuggestionMenu, reason);
+    }
+
+    private long? ReadWallNumber(Mat frame, Rect2D roi)
+    {
+        using var crop = CropSafe(frame, roi);
+        return _digitReader.Inspect(crop).Value;
+    }
+
+    private (long? Gold, long? Elixir) WallBalances(Mat frame) =>
+        (ReadWallNumber(frame, new Rect2D(745, 56, 170, 32)),
+         ReadWallNumber(frame, new Rect2D(745, 99, 170, 32)));
+
+    private async Task<EngineStepReport> UpgradeSelectedWallAsync(CancellationToken ct)
+    {
+        using var selected = _driver.CaptureFrame();
+        if (_detector.Detect(selected).Screen != GameScreen.BuilderSuggestionMenu ||
+            !_detector.TryFindTemplate(selected, ScreenTemplateNames.WallUpgradeRow, out var row,
+                new Rect2D(970, 90, 250, 560)) || row.Bounds.Y > 610)
+            return StopWall("Missing wall row after selection.");
+
+        var (g, e) = WallBalances(selected);
+        var quote = ReadWallNumber(selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
+        if (g is not long gold || e is not long elixir || quote is not long price || price <= 0)
+            return StopWall($"Uncertain wall quote or balance G={g} E={e} price={quote}.");
+
+        var config = _config.Economy;
+        var currency = EconomyPlanner.WallPayment(gold, elixir, price, config, _wallDrainActive);
+        if (currency == ResourceCurrency.None)
+            return await FinishWallsAsync("Wall price would breach reserves.", ct);
+
+        var payGold = currency == ResourceCurrency.Gold;
+        var button = payGold ? ScreenTemplateNames.UpgradeGoldButton : ScreenTemplateNames.UpgradeElixirButton;
+        var bar = new Rect2D(300, 530, 640, 118);
+        // The hammer handle is red even on affordable walls. Inspect only the price line.
+        if (!_detector.TryFindTemplate(selected, button, out var match, bar) ||
+            IsButtonCostUnaffordableRed(selected, new Rect2D(match.Bounds.X - 46, match.Bounds.Y + 2, 59, 13)))
+            return StopWall($"Missing or unaffordable {currency} button.");
+
+        await TapInsideAsync(match.Bounds, ct);
+        await _driver.DelayAsync(900, ct);
+        using var modal = _driver.CaptureFrame();
+        var cost = new Rect2D(827, 630, 149, 36);
+        var icon = payGold ? ScreenTemplateNames.WallGold : ScreenTemplateNames.WallElixir;
+        bool Matches(string name, Rect2D area) =>
+            _detector.TryFindTemplate(modal, name, out var hit, area) && hit.Confidence >= 0.93;
+        if (!Matches(ScreenTemplateNames.WallTitle, new Rect2D(350, 68, 420, 47)) ||
+            !Matches(ScreenTemplateNames.WallConfirm, new Rect2D(870, 588, 110, 41)) ||
+            !Matches(icon, new Rect2D(975, 627, 64, 48)) ||
+            IsButtonCostUnaffordableRed(modal, cost) || ReadWallNumber(modal, cost) != price)
+            return StopWall($"Wall confirmation does not match {price} {currency}. No payment sent.");
+
+        await TapInsideAsync(new Rect2D(883, 606, 80, 48), ct);
+        var expectedGold = gold - (payGold ? price : 0);
+        var expectedElixir = elixir - (payGold ? 0 : price);
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            scrolledFrame?.Dispose();
+            await _driver.DelayAsync(attempt == 0 ? 1800 : 750, ct);
+            using var after = _driver.CaptureFrame();
+            var screen = _detector.Detect(after).Screen;
+            if (screen != GameScreen.BuilderSuggestionMenu) continue;
+            var balance = WallBalances(after);
+            if (balance.Gold != expectedGold || balance.Elixir != expectedElixir) continue;
+
+            Stats.WallsUpgraded++;
+            Stats.LastVillageResources = Stats.LastVillageResources with { Gold = expectedGold, Elixir = expectedElixir };
+            _wallsDrainedInVisit++;
+            _wallDrainActive = config.EnableWallDrainMode && _wallsDrainedInVisit < config.MaxWallsPerDrainSession;
+            _skipBuilderUntilNextRaid = !_wallDrainActive;
+            if (_wallDrainActive)
+                _pendingEconomyDecision = new EconomyDecision(EconomyActionKind.DumpToWall, currency, "Recheck wall price.");
+            return new EngineStepReport(EngineStepOutcome.CompletedWallDump, screen,
+                $"Verified wall #{_wallsDrainedInVisit}: {price} {currency}. G={expectedGold} E={expectedElixir}.");
         }
+        return StopWall($"Cannot verify debit of {price} {currency}. Stopping without another payment.");
     }
 
     private async Task<bool> TryExecuteBuildingUpgradeAsync(Mat initialFrame, ResourceCurrency currency, CancellationToken ct)
@@ -600,37 +637,6 @@ public sealed class AutoFarmEngine
         {
             ClaraLog.Info("Engine", "UpgradeButtonUnaffordableRed", ("redPixels", redPixels));
             return true;
-        }
-
-        return false;
-    }
-
-    private static bool HasRealFrameVariance(Mat frame)
-    {
-        if (frame.Empty() || frame.Cols < 200 || frame.Rows < 200)
-        {
-            return false;
-        }
-
-        // A real CoC frame has rich tonal variety (>= 7 distinct luminance buckets); synthetic test frames have only 1-3.
-        Span<bool> buckets = stackalloc bool[16];
-        var distinctBuckets = 0;
-        for (var y = 20; y < frame.Rows - 20; y += 24)
-        {
-            for (var x = 20; x < frame.Cols - 20; x += 32)
-            {
-                var p = frame.At<Vec3b>(y, x);
-                var bucket = ((p.Item0 + p.Item1 + p.Item2) / 3) >> 4;
-                if (!buckets[bucket])
-                {
-                    buckets[bucket] = true;
-                    distinctBuckets++;
-                    if (distinctBuckets >= 7)
-                    {
-                        return true;
-                    }
-                }
-            }
         }
 
         return false;
@@ -1216,6 +1222,8 @@ public sealed class AutoFarmEngine
 
         Stats.RaidsCompleted++;
         _raidLootCredited = true;
+        _wallsDrainedInVisit = 0;
+        _wallDrainActive = false;
         _skipBuilderUntilNextRaid = false;
     }
 

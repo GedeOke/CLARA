@@ -110,6 +110,8 @@ The supported [public export sample](https://gist.github.com/FireSquid6/17d56e08
 
 Inspection reads a 16:9 game screenshot using default regions or a pre-cropped counter. Home Village readings stay separate from `enemyLoot`, which is populated only on recognized scout and combat screens. The bundled digit bank loads by default. Optional normalized masks such as `3.hud.png` supplement the original digit templates. Scores measure glyph overlap. Confirm candidates manually. Neither a screenshot nor an inventory automatically fills current balances or builder availability.
 
+Smart Wall Upgrade uses the English 1280 × 720 layout. It compares the price in the Builder list with the confirmation dialog and requires a matching wall title, Confirm label and Gold or Elixir icon. A missing or conflicting payment signal stops the run. After a tap, Clara counts a wall only when the selected balance drops by the quoted price and the other balance stays unchanged. If verification fails, check the village before restarting. The payment may already have gone through.
+
 Enemy digit variants live under `assets/digits/enemy`. Each digit PNG contains a horizontal strip of 20 by 28 binary samples. Keep these assets with the executable. After three scout checks, Clara can attack when visible loot alone meets the filter. If two counters are readable and at least one is positive but the target is unconfirmed, Clara can skip it within the configured Next budget. Otherwise unresolved partial or missing loot triggers End Battle and stops the CLI with exit code 3. Three missing village readings or three combat checks without deployment context also stop the run. After deployment, unreadable frames do not advance the stall counter. The configured battle deadline still applies. Session loot estimates use the last readable counters and may undercount later gains. Check the battle summary for the actual payout.
 
 ### Check a forecast against a result
@@ -199,7 +201,10 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `lootFilter.mode` | `"Any"` | `Any` attacks when combined Gold+Elixir, paired Gold & Elixir, or Dark Elixir meets threshold. `GoldAndElixir` requires both Gold and Elixir floors simultaneously. |
 | `lootFilter.minCombinedGoldElixir` | `1300000` | Combined Gold + Elixir floor for `Any` mode. |
 | `lootFilter.maxNextCount` | `40` | Maximum `Next` skips per search cycle before returning home to protect village Gold. |
-| `economy.enableWallDump` | `true` | Dump excess Gold or Elixir into walls via the top-bar Builder Suggestion menu. |
+| `economy.enableWallDump` | `true` | Use Gold or Elixir for verified wall upgrades from the Builder menu. |
+| `economy.enableWallDrainMode` | `true` | Recheck both balances and the wall price before each additional upgrade. |
+| `economy.maxWallsPerDrainSession` | `12` | Stop upgrading at this many verified walls and resume farming. The budget resets after a completed raid. |
+| `economy.wallDrainStopGold` / `wallDrainStopElixir` | `2000000` | Keep at least this much of each resource in drain mode, or its minimum reserve if higher. |
 | `economy.reserveBuilderForWalls` | `true` | Keeps 1 free builder dedicated to wall upgrades; building upgrades require `FreeBuilders >= 2`. |
 | `economy.minimumReserveGold` | `1000000` | Gold floor never spent on upgrades so matchmaking `Next` fees stay funded. |
 | `combat.strategy` | `"CollectorRing"` | `CollectorRing` distributes drops around the isometric diamond perimeter; `FourSideSpam` groups drops per flank. |

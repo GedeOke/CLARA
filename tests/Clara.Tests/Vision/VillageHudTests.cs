@@ -20,6 +20,7 @@ public class VillageHudTests
     [InlineData("dark-after", 223282)]
     [InlineData("elixir-resume", 14208951)]
     [InlineData("dark-resume", 232865)]
+    [InlineData("dark-wall-return", 267199)]
     [InlineData("elixir-cycle1", 15143300)]
     [InlineData("elixir-cycle2", 15604841)]
     public void ActualVillageHudMatchesBothReaders(string name, long expected)
