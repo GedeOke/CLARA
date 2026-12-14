@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Clara.Core.Logging;
 using Clara.Core.Primitives;
 
 namespace Clara.Core.Config;
@@ -179,6 +180,7 @@ public static class BotConfigLoader
             var defaultConfig = new BotConfig();
             defaultConfig.Validate();
             Save(path, defaultConfig);
+            ClaraLog.Info("Config", "CreatedDefault", ("path", path), ("windowTitle", defaultConfig.WindowTitle));
             return defaultConfig;
         }
 
@@ -187,6 +189,16 @@ public static class BotConfigLoader
             ?? throw new InvalidOperationException($"Failed to deserialize BotConfig from '{path}'.");
 
         config.Validate();
+        ClaraLog.Info(
+            "Config",
+            "Loaded",
+            ("path", path),
+            ("windowTitle", config.WindowTitle),
+            ("lootMode", config.LootFilter.Mode),
+            ("minCombined", config.LootFilter.MinCombinedGoldElixir),
+            ("wallDump", config.Economy.EnableWallDump),
+            ("reserveWallBuilder", config.Economy.ReserveBuilderForWalls),
+            ("autoBuildingUpgrade", config.Economy.EnableAutoBuildingUpgrade));
         return config;
     }
 

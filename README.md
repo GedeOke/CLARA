@@ -57,7 +57,7 @@ stateDiagram-v2
 ### Option 1: Standalone Windows Release
 
 1. Download the latest `CLARA-v*-win-x64.zip` archive from the [Releases](https://github.com/GedeOke/CLARA/releases) page (or from your local `releases/` folder) and extract it.
-2. Preview the terminal logo banner, version metadata, and offline state-machine simulation without opening the game:
+2. Double-click `clara.exe` to open the interactive launcher menu, or run subcommands from PowerShell:
 
    ```powershell
    .\clara.exe version
@@ -118,6 +118,7 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 
 | Command | Purpose |
 | :--- | :--- |
+| `clara` (no arguments / double-click) | Open the interactive terminal launcher menu with error-pause protection so the console window stays open. |
 | `clara version` (or `--version`) | Render the TrueColor CLARA emblem, acronym expansion, and active SemVer build in the terminal. |
 | `clara update [--check-only] [-y]` | Check GitHub Releases for a newer version, prompt for confirmation, and install in place inside CLARA's directory while preserving user config and calibrated templates. |
 | `clara run [-c <path>] [--max-steps <n>]` | Check for updates, attach to Google Play Games PC, arm the `F10` kill-switch, and run the live telemetry farming loop. |
@@ -144,6 +145,13 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `session.minBreakMinutes` / `maxBreakMinutes` | `15` / `28` | Randomized break window duration between active farming sessions. |
 | `autoUpdate.enabled` | `true` | Checks GitHub Releases at `clara run` startup and displays an interactive install prompt when a newer version exists. |
 | `autoUpdate.repository` | `"GedeOke/CLARA"` | Target `owner/repo` queried against the GitHub Releases REST API. |
+
+## Diagnostic Logging (NLog)
+
+CLARA writes structured diagnostic logs right beside `clara.exe` in the application directory so errors and vision mismatches are immediately traceable:
+
+- `clara.log`: full action-by-action trace (`Bootstrap`, `Config`, `AutoUpdater`, `Win32GpgDriver`, `HotkeyMonitor`, `ScreenDetector` including nearest candidate score on `Unknown` frames, `CocDigitReader`, `EconomyPlanner`, `LootEvaluator`, `AutoFarmEngine`, and `Watchdog`), auto-archived at `10 MB` (up to 5 rolls).
+- `clara.error.log`: filtered `WARN`, `ERROR`, and `FATAL` entries with full exception stack traces and visible window title samples when the Google Play Games PC window cannot be found.
 
 ## Versioning and Release Workflow
 

@@ -2,6 +2,7 @@ using Clara.Core.Config;
 using Clara.Core.Drivers;
 using Clara.Core.Economy;
 using Clara.Core.Humanizer;
+using Clara.Core.Logging;
 using Clara.Core.Matchmaking;
 using Clara.Core.Primitives;
 using Clara.Core.Scheduling;
@@ -59,6 +60,7 @@ public sealed class AutoFarmEngine
     private int _currentNextCount;
     private int _consecutiveUnknownScreens;
     private int _consecutiveCloudSteps;
+    private int _stepSequence;
 
     public AutoFarmEngine(
         BotConfig config,
@@ -85,10 +87,16 @@ public sealed class AutoFarmEngine
 
     public async Task<EngineStepReport> RunStepAsync(CancellationToken cancellationToken = default)
     {
+        var stepId = ++_stepSequence;
         var now = _clock();
         var sessionStatus = _scheduler.Evaluate(now);
         if (sessionStatus.IsOnBreak)
         {
+            ClaraLog.Info(
+                "AutoFarmEngine",
+                "ScheduledBreak",
+                ("step", stepId),
+                ("remainingMin", sessionStatus.RemainingInPhase.TotalMinutes));
             await _driver.DelayAsync(_humanizer.NextDelayMs(2500, 4500), cancellationToken);
             return new EngineStepReport(
                 EngineStepOutcome.OnScheduledBreak,
@@ -109,7 +117,7 @@ public sealed class AutoFarmEngine
             _consecutiveCloudSteps = 0;
         }
 
-        return detection.Screen switch
+        var report = detection.Screen switch
         {
             GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
                 await HandlePopupAsync(detection, cancellationToken),
@@ -130,6 +138,15 @@ public sealed class AutoFarmEngine
             _ =>
                 await HandleUnknownScreenAsync(frame, now, cancellationToken)
         };
+
+        ClaraLog.Info(
+            "AutoFarmEngine",
+            "StepComplete",
+            ("step", stepId),
+            ("screen", report.DetectedScreen),
+            ("outcome", report.Outcome),
+            ("detail", report.Detail));
+        return report;
     }
 
     private async Task<EngineStepReport> HandlePopupAsync(ScreenDetectionResult detection, CancellationToken ct)
@@ -162,6 +179,17 @@ public sealed class AutoFarmEngine
         Stats.LastVillageResources = resources;
 
         var economyDecision = EconomyPlanner.Decide(resources, _config.Economy);
+        ClaraLog.Info(
+            "EconomyPlanner",
+            "VillageEvaluated",
+            ("gold", resources.Gold),
+            ("elixir", resources.Elixir),
+            ("dark", resources.DarkElixir),
+            ("freeBuilders", resources.FreeBuilders),
+            ("totalBuilders", resources.TotalBuilders),
+            ("decision", economyDecision.Kind),
+            ("currency", economyDecision.Currency),
+            ("reason", economyDecision.Reason));
         if (economyDecision.Kind == EconomyActionKind.PauseStorageFull)
         {
             Stats.StorageFullPauses++;
@@ -297,6 +325,15 @@ public sealed class AutoFarmEngine
     {
         var enemyLoot = ReadEnemyLoot(frame);
         var decision = LootEvaluator.Evaluate(enemyLoot, _currentNextCount, _config.LootFilter);
+        ClaraLog.Info(
+            "LootEvaluator",
+            "ScoutEvaluated",
+            ("enemyGold", enemyLoot.Gold),
+            ("enemyElixir", enemyLoot.Elixir),
+            ("enemyDark", enemyLoot.DarkElixir),
+            ("nextCount", _currentNextCount),
+            ("decision", decision.Kind),
+            ("reason", decision.Reason));
 
         if (decision.Kind == MatchDecisionKind.NextBase)
         {
@@ -454,6 +491,12 @@ public sealed class AutoFarmEngine
             _config.LogsDirectory,
             $"stuck_{now:yyyyMMdd_HHmmss_fff}.png");
         Cv2.ImWrite(snapshotPath, frame);
+
+        ClaraLog.Warn(
+            "Watchdog",
+            "StuckScreenRecovery",
+            ("snapshot", snapshotPath),
+            ("maxUnknownLimit", _config.MaxConsecutiveUnknownScreens));
 
         await _driver.SendEscapeAsync(ct);
         Stats.WatchdogRecoveries++;

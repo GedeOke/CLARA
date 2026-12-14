@@ -6,6 +6,7 @@ using Clara.Core.Config;
 using Clara.Core.Drivers;
 using Clara.Core.Economy;
 using Clara.Core.Humanizer;
+using Clara.Core.Logging;
 using Clara.Core.Matchmaking;
 using Clara.Core.Primitives;
 using Clara.Core.Scheduling;
@@ -16,54 +17,229 @@ using Spectre.Console;
 using Spectre.Console.Cli;
 using Spectre.Console.Rendering;
 
-InPlaceReleaseInstaller.CleanupStaleBackupFiles(InPlaceReleaseInstaller.ResolveClaraDirectory());
+var claraDir = InPlaceReleaseInstaller.ResolveClaraDirectory();
+ClaraLog.Configure(claraDir);
+InPlaceReleaseInstaller.CleanupStaleBackupFiles(claraDir);
 
-if (args.Length == 1 && (args[0] == "--version" || args[0] == "-v"))
+AppDomain.CurrentDomain.UnhandledException += (_, e) =>
 {
-    ClaraBanner.Render(AnsiConsole.Console);
-    return 0;
-}
+    ClaraLog.Fatal("Bootstrap", "UnhandledDomainException", e.ExceptionObject as Exception, ("isTerminating", e.IsTerminating));
+    ClaraLog.Flush();
+};
 
-if (args.Length == 0 || (args.Length == 1 && (args[0] == "--help" || args[0] == "-h")))
+TaskScheduler.UnobservedTaskException += (_, e) =>
 {
-    ClaraBanner.Render(AnsiConsole.Console);
-}
+    ClaraLog.Error("Bootstrap", "UnobservedTaskException", e.Exception);
+    e.SetObserved();
+};
 
-var app = new CommandApp();
-app.Configure(cfg =>
+ClaraLog.Info(
+    "Bootstrap",
+    "Startup",
+    ("exeDir", claraDir),
+    ("cwd", Environment.CurrentDirectory),
+    ("args", string.Join(" ", args)),
+    ("os", Environment.OSVersion.VersionString),
+    ("dotnet", Environment.Version.ToString()),
+    ("interactiveStdin", !Console.IsInputRedirected));
+
+var exitCode = 0;
+
+try
 {
-    cfg.SetApplicationName(ClaraBrandInfo.CliCommand);
-    cfg.SetApplicationVersion(ClaraBrandInfo.SemVer);
-
-    cfg.AddCommand<RunCommand>("run")
-        .WithDescription("Start unattended farming on Google Play Games PC (press F10 or Ctrl+C to stop).");
-
-    cfg.AddCommand<CaptureCommand>("capture")
-        .WithDescription("Capture a normalized 1280x720 screenshot from the Clash of Clans window.");
-
-    cfg.AddBranch("calibrate", cal =>
+    if (args.Length == 1 && (args[0] == "--version" || args[0] == "-v"))
     {
-        cal.SetDescription("Inspect or crop 1280x720 UI templates for screen detection.");
-        cal.AddCommand<CalibrateCheckCommand>("check")
-            .WithDescription("List required and optional PNG templates and their calibration status.");
-        cal.AddCommand<CalibrateCropCommand>("crop")
-            .WithDescription("Crop a region from a 1280x720 screenshot into assets/templates.");
+        ClaraBanner.Render(AnsiConsole.Console);
+        exitCode = 0;
+        return exitCode;
+    }
+
+    var app = BuildCommandApp();
+
+    // Double-clicking clara.exe in Windows Explorer passes zero arguments; open the interactive menu instead of exiting immediately.
+    if (args.Length == 0 && !Console.IsInputRedirected)
+    {
+        exitCode = await InteractiveLauncher.RunAsync(app);
+        return exitCode;
+    }
+
+    if (args.Length == 0 || (args.Length == 1 && (args[0] == "--help" || args[0] == "-h")))
+    {
+        ClaraBanner.Render(AnsiConsole.Console);
+    }
+
+    exitCode = await app.RunAsync(args);
+    return exitCode;
+}
+catch (Exception ex)
+{
+    ClaraLog.Fatal("Bootstrap", "FatalCrash", ex);
+    AnsiConsole.MarkupLine("[red]Fatal error:[/] {0}", Markup.Escape(ex.Message));
+    AnsiConsole.MarkupLine("[grey]Detailed stack trace saved to:[/] [yellow]{0}[/]", Markup.Escape(ClaraLog.ErrorLogPath));
+
+    if (args.Length == 0 && !Console.IsInputRedirected)
+    {
+        AnsiConsole.MarkupLine("[grey]Press Enter to close...[/]");
+        Console.ReadLine();
+    }
+
+    exitCode = 1;
+    return exitCode;
+}
+finally
+{
+    ClaraLog.Info("Bootstrap", "Shutdown", ("exitCode", exitCode));
+    ClaraLog.FlushAndShutdown();
+}
+
+static CommandApp BuildCommandApp()
+{
+    var app = new CommandApp();
+    app.Configure(cfg =>
+    {
+        cfg.SetApplicationName(ClaraBrandInfo.CliCommand);
+        cfg.SetApplicationVersion(ClaraBrandInfo.SemVer);
+
+        cfg.SetExceptionHandler((ex, _) =>
+        {
+            ClaraLog.Error("CliCommand", "UnhandledCommandError", ex);
+            AnsiConsole.MarkupLine("[red]Error:[/] {0}", Markup.Escape(ex.Message));
+            AnsiConsole.MarkupLine("[grey]Error logged to:[/] [yellow]{0}[/]", Markup.Escape(ClaraLog.ErrorLogPath));
+            return 1;
+        });
+
+        cfg.AddCommand<RunCommand>("run")
+            .WithDescription("Start unattended farming on Google Play Games PC (press F10 or Ctrl+C to stop).");
+
+        cfg.AddCommand<CaptureCommand>("capture")
+            .WithDescription("Capture a normalized 1280x720 screenshot from the Clash of Clans window.");
+
+        cfg.AddBranch("calibrate", cal =>
+        {
+            cal.SetDescription("Inspect or crop 1280x720 UI templates for screen detection.");
+            cal.AddCommand<CalibrateCheckCommand>("check")
+                .WithDescription("List required and optional PNG templates and their calibration status.");
+            cal.AddCommand<CalibrateCropCommand>("crop")
+                .WithDescription("Crop a region from a 1280x720 screenshot into assets/templates.");
+        });
+
+        cfg.AddCommand<TestOcrCommand>("test-ocr")
+            .WithDescription("Run resource and builder OCR against a 1280x720 screenshot.");
+
+        cfg.AddCommand<SimulateCommand>("simulate")
+            .WithDescription("Run an offline dry-run of the state machine, wall dump, and loot filter.");
+
+        cfg.AddCommand<UpdateCommand>("update")
+            .WithDescription("Check GitHub Releases and install newer CLARA versions in place.");
+
+        cfg.AddCommand<VersionCommand>("version")
+            .WithDescription("Display CLARA logo banner, acronym expansion, and active build version.");
     });
 
-    cfg.AddCommand<TestOcrCommand>("test-ocr")
-        .WithDescription("Run resource and builder OCR against a 1280x720 screenshot.");
+    return app;
+}
 
-    cfg.AddCommand<SimulateCommand>("simulate")
-        .WithDescription("Run an offline dry-run of the state machine, wall dump, and loot filter.");
+internal static class ClaraRuntime
+{
+    public static string ExeDirectory => InPlaceReleaseInstaller.ResolveClaraDirectory();
 
-    cfg.AddCommand<UpdateCommand>("update")
-        .WithDescription("Check GitHub Releases and install newer CLARA versions in place.");
+    public static string ResolvePath(string path) =>
+        ClaraPathResolver.ResolveRuntimePath(path, ExeDirectory);
 
-    cfg.AddCommand<VersionCommand>("version")
-        .WithDescription("Display CLARA logo banner, acronym expansion, and active build version.");
-});
+    public static BotConfig LoadAnchoredConfig(string configOptionPath)
+    {
+        var resolvedPath = ResolvePath(configOptionPath);
+        var loaded = BotConfigLoader.LoadOrCreateDefault(resolvedPath);
+        return ClaraPathResolver.AnchorConfigDirectories(loaded, ExeDirectory);
+    }
+}
 
-return await app.RunAsync(args);
+internal static class InteractiveLauncher
+{
+    public static async Task<int> RunAsync(CommandApp app)
+    {
+        ClaraBanner.Render(AnsiConsole.Console);
+        ClaraLog.Info("Launcher", "OpenedInteractiveMenu", ("logPath", ClaraLog.MainLogPath));
+
+        try
+        {
+            var initialConfig = ClaraRuntime.LoadAnchoredConfig("config/appsettings.json");
+            if (initialConfig.AutoUpdate.Enabled)
+            {
+                var updated = await UpdateWorkflow.CheckPromptAndInstallAsync(
+                    initialConfig,
+                    explicitCommand: false,
+                    checkOnly: false,
+                    autoConfirmYes: false,
+                    relaunchArgsOnInstall: []);
+                if (updated)
+                {
+                    return 0;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ClaraLog.Warn("Launcher", "StartupUpdateCheckWarning", ("reason", ex.Message));
+        }
+
+        while (true)
+        {
+            var choice = AnsiConsole.Prompt(
+                new SelectionPrompt<string>()
+                    .Title("[bold gold1]Select CLARA action:[/]")
+                    .HighlightStyle(new Style(Color.Gold1))
+                    .AddChoices(
+                        "1. Start Auto-Farming (clara run)",
+                        "2. Check UI Template Calibration (clara calibrate check)",
+                        "3. Capture Clash of Clans Window (clara capture)",
+                        "4. Check / Install Updates (clara update)",
+                        "5. Run Offline State-Machine Simulation (clara simulate)",
+                        "6. Exit"));
+
+            ClaraLog.Info("Launcher", "MenuSelection", ("choice", choice));
+
+            string[] mappedArgs = choice[0] switch
+            {
+                '1' => ["run", "--skip-update-check"],
+                '2' => ["calibrate", "check"],
+                '3' => ["capture"],
+                '4' => ["update"],
+                '5' => ["simulate", "--steps", "11"],
+                _ => []
+            };
+
+            if (mappedArgs.Length == 0)
+            {
+                ClaraLog.Info("Launcher", "UserExitedMenu");
+                return 0;
+            }
+
+            try
+            {
+                var code = await app.RunAsync(mappedArgs);
+                ClaraLog.Info("Launcher", "ActionFinished", ("args", string.Join(" ", mappedArgs)), ("exitCode", code));
+                if (code != 0)
+                {
+                    AnsiConsole.MarkupLine(
+                        "[yellow]Command exited with code {0}. Log file:[/] [grey]{1}[/]",
+                        code,
+                        Markup.Escape(ClaraLog.MainLogPath));
+                }
+            }
+            catch (Exception ex)
+            {
+                ClaraLog.Error("Launcher", "ActionException", ex, ("args", string.Join(" ", mappedArgs)));
+                AnsiConsole.MarkupLine("[red]Error:[/] {0}", Markup.Escape(ex.Message));
+                AnsiConsole.MarkupLine("[grey]Details saved to:[/] [yellow]{0}[/]", Markup.Escape(ClaraLog.ErrorLogPath));
+            }
+
+            AnsiConsole.WriteLine();
+            AnsiConsole.MarkupLine("[grey]Press Enter to return to CLARA menu...[/]");
+            Console.ReadLine();
+        }
+    }
+}
 
 internal static class UpdateWorkflow
 {
@@ -90,7 +266,7 @@ internal static class UpdateWorkflow
             return false;
         }
 
-        var installDir = InPlaceReleaseInstaller.ResolveClaraDirectory();
+        var installDir = ClaraRuntime.ExeDirectory;
         var sizeMb = release.AssetSizeBytes > 0 ? $"{release.AssetSizeBytes / 1024.0 / 1024.0:F1} MB" : "unknown size";
 
         var panelBody = new Rows(
@@ -117,6 +293,7 @@ internal static class UpdateWorkflow
         }
         else if (Console.IsInputRedirected)
         {
+            ClaraLog.Info("UpdateWorkflow", "SkippedNonInteractive", ("latest", release.Version));
             AnsiConsole.MarkupLine(
                 "[yellow]Non-interactive terminal detected; skipping confirmation prompt. Run 'clara update --yes' to update unattended.[/]");
             return false;
@@ -128,6 +305,7 @@ internal static class UpdateWorkflow
                 defaultValue: true);
         }
 
+        ClaraLog.Info("UpdateWorkflow", "UserConfirmation", ("confirmed", confirmed), ("targetVersion", release.Version));
         if (!confirmed)
         {
             AnsiConsole.MarkupLine("[grey]Update skipped by user.[/]");
@@ -160,7 +338,10 @@ internal static class UpdateWorkflow
 
         if (relaunchArgsOnInstall is not null)
         {
-            var forwarded = relaunchArgsOnInstall.Concat(["--skip-update-check"]).ToList();
+            var forwarded = relaunchArgsOnInstall.Count > 0
+                ? relaunchArgsOnInstall.Concat(["--skip-update-check"]).ToList()
+                : new List<string>();
+            ClaraLog.Info("UpdateWorkflow", "RelaunchingUpdatedBinary", ("exe", activeExe), ("args", string.Join(" ", forwarded)));
             AnsiConsole.MarkupLine("[green]Relaunching updated CLARA v{0}...[/]", release.Version);
             InPlaceReleaseInstaller.ScheduleDeferredSwapAndRelaunch(
                 report.InstallDirectory,
@@ -188,6 +369,7 @@ internal static class ClaraBanner
             new Markup("[grey]Economy :[/] Wall dump + 1-builder wall reserve + auto-upgrade"),
             new Markup("[grey]Combat  :[/] Collector ring + early loot-stall exit"),
             new Markup("[grey]Safety  :[/] Global [yellow]F10[/] kill-switch & session breaks"),
+            new Markup($"[grey]Logs    :[/] {Markup.Escape(ClaraLog.MainLogPath)}"),
             new Markup($"[grey]Build   :[/] {Markup.Escape(ClaraBrandInfo.ShortInformationalVersion)} (.NET {Environment.Version})"));
 
         var infoPanel = new Panel(infoMarkup)
@@ -263,6 +445,7 @@ public sealed class VersionCommand : Command
 {
     public override int Execute(CommandContext context)
     {
+        ClaraLog.Info("CliCommand", "Version");
         ClaraBanner.Render(AnsiConsole.Console);
         return 0;
     }
@@ -293,8 +476,9 @@ public sealed class UpdateCommand : AsyncCommand<UpdateSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, UpdateSettings settings)
     {
+        ClaraLog.Info("CliCommand", "Update", ("checkOnly", settings.CheckOnly), ("autoYes", settings.AutoYes));
         ClaraBanner.Render(AnsiConsole.Console);
-        var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
+        var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
         await UpdateWorkflow.CheckPromptAndInstallAsync(
             config,
             explicitCommand: true,
@@ -322,9 +506,10 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RunSettings settings)
     {
+        ClaraLog.Info("CliCommand", "RunStart", ("config", settings.ConfigPath), ("maxSteps", settings.MaxSteps));
         ClaraBanner.Render(AnsiConsole.Console);
 
-        var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
+        var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
 
         if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck)
         {
@@ -353,6 +538,12 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         var missing = detector.GetMissingTemplates();
         if (missing.Count > 0)
         {
+            ClaraLog.Warn(
+                "RunCommand",
+                "MissingRequiredTemplates",
+                ("templatesDir", config.TemplatesDirectory),
+                ("missing", string.Join(",", missing)));
+
             AnsiConsole.MarkupLine("[red]Missing required UI templates in[/] [yellow]{0}[/]:", Markup.Escape(config.TemplatesDirectory));
             foreach (var file in missing)
             {
@@ -372,6 +563,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         Console.CancelKeyPress += (_, e) =>
         {
             e.Cancel = true;
+            ClaraLog.Warn("RunCommand", "CtrlCInterrupt");
             cts.Cancel();
         };
 
@@ -381,6 +573,14 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         using var digitReader = new CocDigitReader(config.DigitsDirectory);
         var scheduler = new SessionScheduler(config.Session);
         var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler);
+
+        ClaraLog.Info(
+            "RunCommand",
+            "AttachedToWindow",
+            ("title", window.Title),
+            ("width", window.ClientScreenBounds.Width),
+            ("height", window.ClientScreenBounds.Height),
+            ("f10Registered", hotkey.IsRegistered));
 
         AnsiConsole.MarkupLine(
             "[green]Attached to window[/] '{0}' ({1}x{2}). Global F10 kill-switch: [yellow]{3}[/].",
@@ -407,6 +607,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
                         if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
                         {
+                            ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
                             break;
                         }
                     }
@@ -414,6 +615,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         }
         catch (OperationCanceledException)
         {
+            ClaraLog.Info("RunCommand", "StoppedByUser", ("stepsCompleted", step));
             AnsiConsole.MarkupLine("[yellow]CLARA stopped by user interrupt (F10 / Ctrl+C).[/]");
         }
 
@@ -472,18 +674,29 @@ public sealed class CaptureCommand : Command<CaptureSettings>
 {
     public override int Execute(CommandContext context, CaptureSettings settings)
     {
-        var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
+        var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
+        var outputPath = ClaraPathResolver.ResolveFromExeDirectory(settings.OutputPath, ClaraRuntime.ExeDirectory);
+        ClaraLog.Info("CliCommand", "CaptureStart", ("outputPath", outputPath));
+
         var driver = new Win32GpgDriver(config);
         var window = driver.FindWindowOrThrow();
 
         using var frame = driver.CaptureFrame();
-        var outDir = Path.GetDirectoryName(settings.OutputPath);
+        var outDir = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(outDir))
         {
             Directory.CreateDirectory(outDir);
         }
 
-        Cv2.ImWrite(settings.OutputPath, frame);
+        Cv2.ImWrite(outputPath, frame);
+        ClaraLog.Info(
+            "CliCommand",
+            "CaptureSaved",
+            ("windowTitle", window.Title),
+            ("clientW", window.ClientScreenBounds.Width),
+            ("clientH", window.ClientScreenBounds.Height),
+            ("outputPath", outputPath));
+
         AnsiConsole.MarkupLine(
             "[green]Captured[/] '{0}' (client {1}x{2} normalized to {3}x{4}) -> [yellow]{5}[/]",
             Markup.Escape(window.Title),
@@ -491,7 +704,7 @@ public sealed class CaptureCommand : Command<CaptureSettings>
             window.ClientScreenBounds.Height,
             frame.Cols,
             frame.Rows,
-            Markup.Escape(settings.OutputPath));
+            Markup.Escape(outputPath));
         return 0;
     }
 }
@@ -500,7 +713,7 @@ public sealed class CalibrateCheckCommand : Command<BaseConfigSettings>
 {
     public override int Execute(CommandContext context, BaseConfigSettings settings)
     {
-        var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
+        var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
         Directory.CreateDirectory(config.TemplatesDirectory);
         Directory.CreateDirectory(config.DigitsDirectory);
 
@@ -511,9 +724,15 @@ public sealed class CalibrateCheckCommand : Command<BaseConfigSettings>
             .AddColumn("Role")
             .AddColumn("Status");
 
+        var readyRequired = 0;
         foreach (var file in ScreenTemplateNames.CoreTemplates)
         {
             var exists = File.Exists(Path.Combine(config.TemplatesDirectory, file));
+            if (exists)
+            {
+                readyRequired++;
+            }
+
             table.AddRow(file, "Required", exists ? "[green]Ready[/]" : "[red]Missing[/]");
         }
 
@@ -536,6 +755,14 @@ public sealed class CalibrateCheckCommand : Command<BaseConfigSettings>
         AnsiConsole.Write(table);
 
         var customDigits = Directory.GetFiles(config.DigitsDirectory, "*.png").Length;
+        ClaraLog.Info(
+            "CliCommand",
+            "CalibrateCheck",
+            ("templatesDir", config.TemplatesDirectory),
+            ("readyRequired", readyRequired),
+            ("totalRequired", ScreenTemplateNames.CoreTemplates.Count),
+            ("customDigits", customDigits));
+
         AnsiConsole.MarkupLine(
             "Custom digit glyph overrides in [yellow]{0}[/]: {1} file(s) (built-in glyph bank active by default).",
             Markup.Escape(config.DigitsDirectory),
@@ -571,9 +798,11 @@ public sealed class CalibrateCropCommand : Command<CalibrateCropSettings>
 {
     public override int Execute(CommandContext context, CalibrateCropSettings settings)
     {
-        if (!File.Exists(settings.ImagePath))
+        var imagePath = ClaraRuntime.ResolvePath(settings.ImagePath);
+        if (!File.Exists(imagePath))
         {
-            AnsiConsole.MarkupLine("[red]Image file not found:[/] {0}", Markup.Escape(settings.ImagePath));
+            ClaraLog.Warn("CalibrateCrop", "ImageNotFound", ("path", imagePath));
+            AnsiConsole.MarkupLine("[red]Image file not found:[/] {0}", Markup.Escape(imagePath));
             return 1;
         }
 
@@ -583,11 +812,12 @@ public sealed class CalibrateCropCommand : Command<CalibrateCropSettings>
             return 1;
         }
 
-        var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
-        using var src = Cv2.ImRead(settings.ImagePath, ImreadModes.Color);
+        var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
+        using var src = Cv2.ImRead(imagePath, ImreadModes.Color);
         if (src.Empty())
         {
-            AnsiConsole.MarkupLine("[red]Failed to decode image:[/] {0}", Markup.Escape(settings.ImagePath));
+            ClaraLog.Warn("CalibrateCrop", "ImageDecodeFailed", ("path", imagePath));
+            AnsiConsole.MarkupLine("[red]Failed to decode image:[/] {0}", Markup.Escape(imagePath));
             return 1;
         }
 
@@ -605,6 +835,7 @@ public sealed class CalibrateCropCommand : Command<CalibrateCropSettings>
         using var crop = new Mat(src, new Rect(x, y, w, h));
         Cv2.ImWrite(destPath, crop);
 
+        ClaraLog.Info("CalibrateCrop", "TemplateSaved", ("dest", destPath), ("x", x), ("y", y), ("w", w), ("h", h));
         AnsiConsole.MarkupLine(
             "[green]Saved template[/] [yellow]{0}[/] ({1}x{2} from {3},{4}).",
             Markup.Escape(destPath),
@@ -631,16 +862,19 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
 {
     public override int Execute(CommandContext context, TestOcrSettings settings)
     {
-        if (!File.Exists(settings.ImagePath))
+        var imagePath = ClaraRuntime.ResolvePath(settings.ImagePath);
+        if (!File.Exists(imagePath))
         {
-            AnsiConsole.MarkupLine("[red]Image file not found:[/] {0}", Markup.Escape(settings.ImagePath));
+            ClaraLog.Warn("TestOcr", "ImageNotFound", ("path", imagePath));
+            AnsiConsole.MarkupLine("[red]Image file not found:[/] {0}", Markup.Escape(imagePath));
             return 1;
         }
 
-        var config = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
-        using var frame = Cv2.ImRead(settings.ImagePath, ImreadModes.Color);
+        var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
+        using var frame = Cv2.ImRead(imagePath, ImreadModes.Color);
         if (frame.Empty())
         {
+            ClaraLog.Warn("TestOcr", "ImageDecodeFailed", ("path", imagePath));
             AnsiConsole.MarkupLine("[red]Failed to decode image.[/]");
             return 1;
         }
@@ -678,6 +912,20 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
         var econDecision = EconomyPlanner.Decide(village, config.Economy);
         var matchDecision = LootEvaluator.Evaluate(enemy, nextCount: 0, config.LootFilter);
 
+        ClaraLog.Info(
+            "TestOcr",
+            "Evaluated",
+            ("image", imagePath),
+            ("vGold", village.Gold),
+            ("vElixir", village.Elixir),
+            ("vDark", village.DarkElixir),
+            ("builders", builders is null ? "unreadable" : $"{builders.Value.FreeBuilders}/{builders.Value.TotalBuilders}"),
+            ("econDecision", econDecision.Kind),
+            ("eGold", enemy.Gold),
+            ("eElixir", enemy.Elixir),
+            ("eDark", enemy.DarkElixir),
+            ("matchDecision", matchDecision.Kind));
+
         var table = new Table()
             .Border(TableBorder.Rounded)
             .Title($"[bold gold1]{ClaraBrandInfo.Acronym} OCR Readout & Decision Preview[/]")
@@ -698,9 +946,11 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
 
         if (!string.IsNullOrWhiteSpace(settings.ExportGlyphsDir))
         {
-            var count = reader.ExportSegmentedGlyphs(eGoldMat, Path.Combine(settings.ExportGlyphsDir, "enemy_gold"));
-            count += reader.ExportSegmentedGlyphs(vBuilderMat, Path.Combine(settings.ExportGlyphsDir, "builders"));
-            AnsiConsole.MarkupLine("[green]Exported {0} normalized glyph mask(s) to[/] [yellow]{1}[/].", count, Markup.Escape(settings.ExportGlyphsDir));
+            var exportRoot = ClaraPathResolver.ResolveFromExeDirectory(settings.ExportGlyphsDir, ClaraRuntime.ExeDirectory);
+            var count = reader.ExportSegmentedGlyphs(eGoldMat, Path.Combine(exportRoot, "enemy_gold"));
+            count += reader.ExportSegmentedGlyphs(vBuilderMat, Path.Combine(exportRoot, "builders"));
+            ClaraLog.Info("TestOcr", "ExportedGlyphs", ("count", count), ("dir", exportRoot));
+            AnsiConsole.MarkupLine("[green]Exported {0} normalized glyph mask(s) to[/] [yellow]{1}[/].", count, Markup.Escape(exportRoot));
         }
 
         return 0;
@@ -728,9 +978,10 @@ public sealed class SimulateCommand : AsyncCommand<SimulateSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, SimulateSettings settings)
     {
+        ClaraLog.Info("CliCommand", "SimulateStart", ("steps", settings.Steps));
         ClaraBanner.Render(AnsiConsole.Console);
 
-        var baseConfig = BotConfigLoader.LoadOrCreateDefault(settings.ConfigPath);
+        var baseConfig = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
         var tempTemplates = Path.Combine(Path.GetTempPath(), $"clara-sim-{Guid.NewGuid():N}");
 
         try
@@ -774,6 +1025,13 @@ public sealed class SimulateCommand : AsyncCommand<SimulateSettings>
 
             AnsiConsole.Write(logTable);
             AnsiConsole.Write(RunCommand.BuildDashboardTable(engine, report, totalSteps));
+            ClaraLog.Info(
+                "CliCommand",
+                "SimulateComplete",
+                ("steps", totalSteps),
+                ("raids", engine.Stats.RaidsCompleted),
+                ("walls", engine.Stats.WallsUpgraded),
+                ("buildings", engine.Stats.BuildingsUpgraded));
             return 0;
         }
         finally
