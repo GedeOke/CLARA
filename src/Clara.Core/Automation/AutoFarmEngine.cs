@@ -58,6 +58,7 @@ public sealed class AutoFarmEngine
     private int _stalledCombatChecks;
     private DateTimeOffset _combatStartedAt;
     private bool _raidLootCredited;
+    private bool _skipBuilderUntilNextRaid;
     private int _currentNextCount;
     private int _consecutiveUnknownScreens;
     private int _consecutiveCloudSteps;
@@ -122,6 +123,8 @@ public sealed class AutoFarmEngine
         {
             GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
                 await HandlePopupAsync(detection, cancellationToken),
+            GameScreen.PickRewardPopup =>
+                await HandlePickRewardPopupAsync(cancellationToken),
             GameScreen.HomeVillage =>
                 await HandleHomeVillageAsync(frame, detection, cancellationToken),
             GameScreen.BuilderSuggestionMenu =>
@@ -168,6 +171,25 @@ public sealed class AutoFarmEngine
             $"Dismissed {detection.Screen}.");
     }
 
+    private async Task<EngineStepReport> HandlePickRewardPopupAsync(CancellationToken ct)
+    {
+        var cardRoi = _config.Combat.PickRewardCardIndex switch
+        {
+            0 => _config.Rois.PickRewardLeftCard,
+            2 => _config.Rois.PickRewardRightCard,
+            _ => _config.Rois.PickRewardMiddleCard
+        };
+
+        await TapInsideAsync(cardRoi, ct);
+        Stats.PopupsRecovered++;
+        await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
+
+        return new EngineStepReport(
+            EngineStepOutcome.RecoveredFromPopup,
+            GameScreen.PickRewardPopup,
+            $"Claimed Pick a Reward card #{_config.Combat.PickRewardCardIndex}.");
+    }
+
     private async Task<EngineStepReport> HandleHomeVillageAsync(
         Mat frame,
         ScreenDetectionResult detection,
@@ -205,13 +227,24 @@ public sealed class AutoFarmEngine
 
         if (economyDecision.Kind is EconomyActionKind.DumpToWall or EconomyActionKind.UpgradeSuggestedBuilding)
         {
-            _pendingEconomyDecision = economyDecision;
-            await TapInsideAsync(_config.Rois.BuilderIconButton, ct);
-            await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
-            return new EngineStepReport(
-                EngineStepOutcome.OpeningBuilderMenu,
-                GameScreen.HomeVillage,
-                economyDecision.Reason);
+            if (_skipBuilderUntilNextRaid)
+            {
+                ClaraLog.Info(
+                    "EconomyPlanner",
+                    "BuilderSkippedCooldown",
+                    ("decision", economyDecision.Kind),
+                    ("reason", "Previous builder action found no affordable upgrade; proceeding to attack."));
+            }
+            else
+            {
+                _pendingEconomyDecision = economyDecision;
+                await TapInsideAsync(_config.Rois.BuilderIconButton, ct);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
+                return new EngineStepReport(
+                    EngineStepOutcome.OpeningBuilderMenu,
+                    GameScreen.HomeVillage,
+                    economyDecision.Reason);
+            }
         }
 
         await TapInsideAsync(detection.MatchedBounds, ct);
@@ -227,45 +260,31 @@ public sealed class AutoFarmEngine
         var decision = _pendingEconomyDecision;
         _pendingEconomyDecision = new EconomyDecision(EconomyActionKind.None, ResourceCurrency.None, string.Empty);
 
-        if (decision.Kind == EconomyActionKind.DumpToWall &&
-            _detector.TryFindTemplate(frame, ScreenTemplateNames.WallUpgradeRow, out var wallRow))
+        if (decision.Kind == EconomyActionKind.DumpToWall)
         {
-            await TapInsideAsync(wallRow.Bounds, ct);
-            await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
-
-            // Re-capture after tapping Wall x so the newly opened bottom-bar upgrade buttons are visible.
-            using var postWallFrame = _driver.CaptureFrame();
-            if (await TryTapCurrencyConfirmAsync(postWallFrame, decision.Currency, ct))
+            if (await TryExecuteWallDumpAsync(frame, decision.Currency, ct))
             {
-                // Confirm the "Upgrade Wall to Level X?" dialog that opens after tapping the bottom-bar button.
-                await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
-                await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
-                Stats.WallsUpgraded++;
-                await _driver.DelayAsync(_humanizer.NextDelayMs(450, 800), ct);
+                _skipBuilderUntilNextRaid = false;
                 return new EngineStepReport(
                     EngineStepOutcome.CompletedWallDump,
                     GameScreen.BuilderSuggestionMenu,
                     $"Upgraded wall using {decision.Currency}.");
             }
 
-            ClaraLog.Warn(
-                "Engine",
-                "WallUpgradeButtonNotFound",
-                ("currency", decision.Currency));
+            _skipBuilderUntilNextRaid = true;
         }
         else if (decision.Kind == EconomyActionKind.UpgradeSuggestedBuilding)
         {
-            if (await TryTapCurrencyConfirmAsync(frame, decision.Currency, ct))
+            if (await TryExecuteBuildingUpgradeAsync(frame, decision.Currency, ct))
             {
-                await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
-                await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
-                Stats.BuildingsUpgraded++;
-                await _driver.DelayAsync(_humanizer.NextDelayMs(500, 850), ct);
+                _skipBuilderUntilNextRaid = false;
                 return new EngineStepReport(
                     EngineStepOutcome.CompletedBuildingUpgrade,
                     GameScreen.BuilderSuggestionMenu,
                     $"Started building upgrade using {decision.Currency}.");
             }
+
+            _skipBuilderUntilNextRaid = true;
         }
 
         // Google Play Games PC does not close the Buildings & Heroes drawer on VK_ESCAPE; tap its red X button.
@@ -275,6 +294,179 @@ public sealed class AutoFarmEngine
             EngineStepOutcome.ClosedBuilderMenu,
             GameScreen.BuilderSuggestionMenu,
             "Closed builder menu.");
+    }
+
+    private async Task<bool> TryExecuteWallDumpAsync(Mat initialFrame, ResourceCurrency currency, CancellationToken ct)
+    {
+        Mat? scrolledFrame = null;
+        try
+        {
+            var currentFrame = initialFrame;
+            for (var scrollAttempt = 0; scrollAttempt < 3; scrollAttempt++)
+            {
+                if (_detector.TryFindTemplate(currentFrame, ScreenTemplateNames.WallUpgradeRow, out var wallRow))
+                {
+                    await TapInsideAsync(wallRow.Bounds, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+
+                    // Re-capture after tapping Wall x so the newly opened bottom-bar upgrade buttons are visible.
+                    using var postWallFrame = _driver.CaptureFrame();
+                    if (await TryTapCurrencyConfirmAsync(postWallFrame, currency, ct))
+                    {
+                        await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+                        await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
+                        Stats.WallsUpgraded++;
+                        await _driver.DelayAsync(_humanizer.NextDelayMs(450, 800), ct);
+                        return true;
+                    }
+
+                    ClaraLog.Warn("Engine", "WallUpgradeButtonNotFound", ("currency", currency));
+                    return false;
+                }
+
+                if (scrollAttempt < 2)
+                {
+                    await _driver.SwipeAsync(new Point2D(1120, 560), new Point2D(1120, 260), 320, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(350, 550), ct);
+                    scrolledFrame?.Dispose();
+                    scrolledFrame = _driver.CaptureFrame();
+                    currentFrame = scrolledFrame;
+                }
+            }
+
+            return false;
+        }
+        finally
+        {
+            scrolledFrame?.Dispose();
+        }
+    }
+
+    private async Task<bool> TryExecuteBuildingUpgradeAsync(Mat initialFrame, ResourceCurrency currency, CancellationToken ct)
+    {
+        // Fast path for synthetic frames where upgrade button is already directly visible.
+        if (await TryTapCurrencyConfirmAsync(initialFrame, currency, ct))
+        {
+            await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+            await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
+            Stats.BuildingsUpgraded++;
+            await _driver.DelayAsync(_humanizer.NextDelayMs(500, 850), ct);
+            return true;
+        }
+
+        Mat? scrolledFrame = null;
+        try
+        {
+            var currentFrame = initialFrame;
+            for (var scrollAttempt = 0; scrollAttempt < 2; scrollAttempt++)
+            {
+                Rect2D? wallBounds = _detector.TryFindTemplate(currentFrame, ScreenTemplateNames.WallUpgradeRow, out var wallMatch)
+                    ? wallMatch.Bounds
+                    : null;
+
+                var affordableRow = FindFirstAffordableBuildingRow(currentFrame, wallBounds);
+                if (affordableRow is { } targetRow)
+                {
+                    await TapInsideAsync(targetRow, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+
+                    using var postRowFrame = _driver.CaptureFrame();
+                    if (await TryTapCurrencyConfirmAsync(postRowFrame, currency, ct))
+                    {
+                        await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+                        await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
+                        Stats.BuildingsUpgraded++;
+                        await _driver.DelayAsync(_humanizer.NextDelayMs(500, 850), ct);
+                        return true;
+                    }
+
+                    ClaraLog.Warn("Engine", "BuildingUpgradeButtonNotFound", ("currency", currency));
+                    return false;
+                }
+
+                if (scrollAttempt == 0)
+                {
+                    await _driver.SwipeAsync(new Point2D(1120, 560), new Point2D(1120, 260), 320, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(350, 550), ct);
+                    scrolledFrame?.Dispose();
+                    scrolledFrame = _driver.CaptureFrame();
+                    currentFrame = scrolledFrame;
+                }
+            }
+
+            ClaraLog.Info("Engine", "NoAffordableBuildingRowInDrawer", ("currency", currency));
+            return false;
+        }
+        finally
+        {
+            scrolledFrame?.Dispose();
+        }
+    }
+
+    // Scans Suggested/Other upgrade cards in the Buildings & Heroes drawer for the first affordable (white-cost) non-wall row.
+    public static Rect2D? FindFirstAffordableBuildingRow(Mat frame, Rect2D? excludeWallRow = null)
+    {
+        if (frame.Empty() || frame.Cols < 1265 || frame.Rows < 640)
+        {
+            return null;
+        }
+
+        const int rowStep = 28;
+        const int bandHeight = 44;
+
+        for (var y = 115; y <= 600; y += rowStep)
+        {
+            var bandCenterY = y + (bandHeight / 2);
+            if (excludeWallRow is { } wall &&
+                bandCenterY >= wall.Y - 18 &&
+                bandCenterY <= wall.Bottom + 18)
+            {
+                continue;
+            }
+
+            // Skip green active-upgrade progress bars at the top of the drawer.
+            var greenPixels = 0;
+            var whiteCostPixels = 0;
+            var redCostPixels = 0;
+
+            for (var py = y; py < y + bandHeight; py += 2)
+            {
+                for (var px = 980; px < 1110; px += 4)
+                {
+                    var p = frame.At<Vec3b>(py, px);
+                    if (p.Item1 > 160 && p.Item2 < 140 && p.Item0 < 100)
+                    {
+                        greenPixels++;
+                    }
+                }
+
+                for (var px = 1145; px < 1255; px += 2)
+                {
+                    var p = frame.At<Vec3b>(py, px);
+                    if (p.Item2 > 220 && p.Item1 > 220 && p.Item0 > 220)
+                    {
+                        whiteCostPixels++;
+                    }
+                    else if (p.Item2 > 195 && p.Item1 < 130 && p.Item0 < 130)
+                    {
+                        redCostPixels++;
+                    }
+                }
+            }
+
+            if (greenPixels >= 20)
+            {
+                continue;
+            }
+
+            // Affordable upgrade cards show bright white cost digits and minimal red warning pixels.
+            if (whiteCostPixels >= 18 && redCostPixels < 10)
+            {
+                return new Rect2D(1010, y + 6, 180, bandHeight - 12);
+            }
+        }
+
+        return null;
     }
 
     private async Task<bool> TryTapCurrencyConfirmAsync(Mat frame, ResourceCurrency currency, CancellationToken ct)
@@ -524,14 +716,21 @@ public sealed class AutoFarmEngine
             ("snapshot", snapshotPath),
             ("maxUnknownLimit", _config.MaxConsecutiveUnknownScreens));
 
-        await _driver.SendEscapeAsync(ct);
+        var combatInProgress = _activeRaidInitialLoot is not null && !_raidLootCredited;
+        if (!combatInProgress)
+        {
+            await _driver.SendEscapeAsync(ct);
+        }
+
         Stats.WatchdogRecoveries++;
         await _driver.DelayAsync(_humanizer.NextDelayMs(1200, 2000), ct);
 
         return new EngineStepReport(
             EngineStepOutcome.WatchdogRecoveryTriggered,
             GameScreen.Unknown,
-            $"Saved diagnostic capture '{snapshotPath}' and sent Escape.");
+            combatInProgress
+                ? $"Saved diagnostic capture '{snapshotPath}' (Escape skipped during active combat)."
+                : $"Saved diagnostic capture '{snapshotPath}' and sent Escape.");
     }
 
     private async Task CollectResourceBubblesAsync(Mat frame, CancellationToken ct)
@@ -545,7 +744,7 @@ public sealed class AutoFarmEngine
 
         foreach (var bubbleTemplate in bubbleTemplates)
         {
-            var bubbles = _detector.FindAllTemplates(frame, bubbleTemplate, maxResults: 8);
+            var bubbles = _detector.FindAllTemplates(frame, bubbleTemplate, maxResults: 8, thresholdOverride: 0.72);
             foreach (var bubble in bubbles)
             {
                 await TapInsideAsync(bubble.Bounds, ct);
@@ -582,8 +781,8 @@ public sealed class AutoFarmEngine
         using var darkMat = CropSafe(frame, _config.Rois.EnemyDarkElixir);
 
         return new EnemyLoot(
-            _digitReader.ReadNumber(goldMat),
-            _digitReader.ReadNumber(elixirMat),
+            _digitReader.ReadNumber(goldMat, allowTintedLoot: true),
+            _digitReader.ReadNumber(elixirMat, allowTintedLoot: true),
             _digitReader.ReadNumber(darkMat));
     }
 
@@ -603,6 +802,7 @@ public sealed class AutoFarmEngine
 
         Stats.RaidsCompleted++;
         _raidLootCredited = true;
+        _skipBuilderUntilNextRaid = false;
     }
 
     private Rect2D GetArmySlotRect(int slotIndex)

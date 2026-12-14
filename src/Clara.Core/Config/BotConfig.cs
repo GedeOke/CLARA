@@ -122,6 +122,7 @@ public sealed record CombatConfig
     public int TroopSlotCount { get; init; } = 2;
     public int DropsPerRound { get; init; } = 24;
     public bool DeployHeroes { get; init; } = true;
+    public int PickRewardCardIndex { get; init; } = 1;
     public int EarlyEndBattleIdleSeconds { get; init; } = 10;
     public int MaxBattleDurationSeconds { get; init; } = 150;
 }
@@ -161,8 +162,11 @@ public sealed record RoiLayoutConfig
     public Rect2D ConfirmSurrenderButton { get; init; } = new(698, 424, 186, 80);
     public Rect2D ReturnHomeButton { get; init; } = new(604, 594, 156, 66);
     public Rect2D BuilderIconButton { get; init; } = new(1168, 608, 102, 102);
-    public Rect2D BuilderMenuCloseButton { get; init; } = new(1244, 58, 30, 38);
+    public Rect2D BuilderMenuCloseButton { get; init; } = new(1248, 58, 22, 22);
     public Rect2D UpgradeConfirmButton { get; init; } = new(844, 606, 160, 62);
+    public Rect2D PickRewardLeftCard { get; init; } = new(345, 280, 140, 200);
+    public Rect2D PickRewardMiddleCard { get; init; } = new(610, 280, 140, 200);
+    public Rect2D PickRewardRightCard { get; init; } = new(875, 280, 140, 200);
     public Rect2D ArmyBarFirstSlot { get; init; } = new(252, 626, 70, 86);
     public int ArmySlotStepX { get; init; } = 76;
 }

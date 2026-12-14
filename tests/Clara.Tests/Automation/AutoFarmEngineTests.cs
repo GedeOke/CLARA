@@ -29,6 +29,8 @@ public sealed class AutoFarmEngineTests : IDisposable
             ScreenTemplateNames.FindMatchButton,
             ScreenTemplateNames.NextBaseButton,
             ScreenTemplateNames.EndBattleButton,
+            ScreenTemplateNames.SurrenderButton,
+            ScreenTemplateNames.PickRewardBanner,
             ScreenTemplateNames.ReturnHomeButton,
             ScreenTemplateNames.DisconnectPopup,
             ScreenTemplateNames.BuilderMenuHeader,
@@ -228,6 +230,96 @@ public sealed class AutoFarmEngineTests : IDisposable
         var closeRoi = config.Rois.BuilderMenuCloseButton;
         Assert.InRange(tap.X, closeRoi.X, closeRoi.X + closeRoi.Width);
         Assert.InRange(tap.Y, closeRoi.Y, closeRoi.Y + closeRoi.Height);
+    }
+
+    [Fact]
+    public async Task RunStepAsync_PickRewardPopup_TakesPriorityOverCombat_AndTapsMiddleCard()
+    {
+        var config = CreateTestConfig();
+        var fakeDriver = new ScriptedFakeDriver();
+
+        // Both PickRewardBanner and EndBattleButton visible (matching real CoC event popup during battle).
+        fakeDriver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.PickRewardBanner, 560, 120),
+            (ScreenTemplateNames.EndBattleButton, 98, 564)));
+
+        var now = new DateTimeOffset(2026, 12, 14, 16, 0, 0, TimeSpan.Zero);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(41)),
+            new SessionScheduler(config.Session, new Random(41), now),
+            () => now);
+
+        var report = await engine.RunStepAsync();
+
+        Assert.Equal(GameScreen.PickRewardPopup, report.DetectedScreen);
+        Assert.Equal(EngineStepOutcome.RecoveredFromPopup, report.Outcome);
+        Assert.Equal(1, engine.Stats.PopupsRecovered);
+        Assert.Single(fakeDriver.Taps);
+
+        var tap = fakeDriver.Taps[0];
+        var midCard = config.Rois.PickRewardMiddleCard;
+        Assert.InRange(tap.X, midCard.X, midCard.X + midCard.Width);
+        Assert.InRange(tap.Y, midCard.Y, midCard.Y + midCard.Height);
+    }
+
+    [Fact]
+    public async Task RunStepAsync_BuilderCooldown_SkipsToAttackAfterNoAffordableBuildingFound()
+    {
+        var config = CreateTestConfig();
+        var fakeDriver = new ScriptedFakeDriver();
+
+        // 1. HomeVillage with 4.6M Gold and 2/5 builders -> chooses UpgradeSuggestedBuilding.
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "4 600 000", elixir: "2 000 000", dark: "40 000", builders: "2/5"));
+
+        // 2. BuilderSuggestionMenu with NO affordable building rows (initial + scrolled frame).
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56)));
+        fakeDriver.EnqueueFrame(BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56)));
+
+        // 3. Back on HomeVillage with same resources -> cooldown active, proceeds straight to Attack!
+        fakeDriver.EnqueueFrame(BuildHomeFrame(gold: "4 600 000", elixir: "2 000 000", dark: "40 000", builders: "2/5"));
+
+        var now = new DateTimeOffset(2026, 12, 14, 16, 0, 0, TimeSpan.Zero);
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var digitReader = new CocDigitReader();
+        var engine = new AutoFarmEngine(
+            config,
+            fakeDriver,
+            detector,
+            digitReader,
+            new InputHumanizer(new Random(51)),
+            new SessionScheduler(config.Session, new Random(51), now),
+            () => now);
+
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.ClosedBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
+    }
+
+    [Fact]
+    public void FindFirstAffordableBuildingRow_SkipsGreenProgressAndRedCost_SelectsWhiteCostRow()
+    {
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(60, 60, 60));
+
+        // Row 1 (y=130..170): green active-upgrade progress bar on left + white timer on right -> must skip.
+        Cv2.Rectangle(frame, new Rect(975, 130, 150, 35), new Scalar(40, 210, 80), -1);
+        Cv2.Rectangle(frame, new Rect(1160, 138, 80, 20), new Scalar(250, 250, 250), -1);
+
+        // Row 2 (y=240..280): unaffordable red cost on right -> must skip.
+        Cv2.Rectangle(frame, new Rect(1160, 248, 80, 20), new Scalar(80, 80, 245), -1);
+
+        // Row 3 (y=360..400): affordable white cost on right -> must select!
+        Cv2.Rectangle(frame, new Rect(1160, 368, 80, 20), new Scalar(250, 250, 250), -1);
+
+        var found = AutoFarmEngine.FindFirstAffordableBuildingRow(frame);
+
+        Assert.NotNull(found);
+        Assert.InRange(found.Value.Y, 340, 405);
     }
 
     private BotConfig CreateTestConfig() => new()
