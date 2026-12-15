@@ -1,4 +1,5 @@
 using Clara.Core.Automation;
+using Clara.Core.Intelligence;
 using Clara.Core.Config;
 using Clara.Core.Drivers;
 using Clara.Core.Humanizer;
@@ -872,6 +873,48 @@ public sealed class AutoFarmEngineTests : IDisposable
         driver.EnqueueFrame(BuildFrame(("chest_continue.png", 592, 603), ("chest_table.png", 397, 430)));
         Assert.Equal(EngineStepOutcome.RecoveredFromPopup, (await engine.RunStepAsync()).Outcome);
         Assert.Equal(new Point2D(620, 621), Assert.Single(driver.Taps));
+    }
+
+    [Fact]
+    public async Task SpellCastNeedsFreshSelectionAndConfirmedDebit()
+    {
+        var driver = new ScriptedFakeDriver();
+        var target = new Recommendation("Lightning", 600, 360, .9, "test");
+        var card = new SpellCard("Lightning", 840, 668, 6);
+        var spells = new SpellCaster(driver);
+        driver.EnqueueFrame(BuildFrame());
+        driver.EnqueueFrame(BuildFrame());
+        var readings = new Queue<SpellCard?>([card with { Y = 659 }, card with { Count = 5 }]);
+        Assert.True(await spells.TryCastAsync(card, target, _ => readings.Dequeue(), default));
+        Assert.Equal(new[] { new Point2D(840,668), new Point2D(600,360) }, driver.Taps);
+        Assert.False(await spells.TryCastAsync(card, target, _ => card, default));
+        Assert.Equal(2, driver.Taps.Count);
+    }
+
+    [Fact]
+    public async Task SpellCastStopsOnPopupOrUnchangedCount()
+    {
+        var driver = new ScriptedFakeDriver();
+        var spells = new SpellCaster(driver);
+        var card = new SpellCard("Freeze", 918, 668, 2);
+        var target = new Recommendation("Freeze", 430, 350, .75, "test");
+        Assert.False(await spells.TryCastAsync(card, target, _ => null, default));
+        Assert.Single(driver.Taps);
+        spells.Reset();
+        Assert.False(await spells.TryCastAsync(card, target, _ => card with { Y = 659 }, default));
+        Assert.False(await spells.TryCastAsync(card, target, _ => card, default));
+        Assert.Equal(3, driver.Taps.Count);
+    }
+
+    [Fact]
+    public async Task SpellSelectionMustLiftBeforeTargetTap()
+    {
+        var driver = new ScriptedFakeDriver();
+        var caster = new SpellCaster(driver);
+        var card = new SpellCard("Rage", 1002, 665, 1);
+        Assert.False(await caster.TryCastAsync(card, new Recommendation("Rage",500,300,.3,"test"),
+            _ => card,default));
+        Assert.Single(driver.Taps);
     }
 
     private BotConfig CreateTestConfig() => new()

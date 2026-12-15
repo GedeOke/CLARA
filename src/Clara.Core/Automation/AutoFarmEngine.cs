@@ -1,4 +1,5 @@
 using Clara.Core.Config;
+using Clara.Core.Intelligence;
 using Clara.Core.Drivers;
 using Clara.Core.Economy;
 using Clara.Core.Humanizer;
@@ -59,6 +60,7 @@ public sealed class AutoFarmEngine
     private readonly InputHumanizer _humanizer;
     private readonly SessionScheduler _scheduler;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly TacticalCombat? _tactical;
 
     private EconomyDecision _pendingEconomyDecision = new(EconomyActionKind.None, ResourceCurrency.None, string.Empty);
     private EnemyLoot? _activeRaidInitialLoot;
@@ -84,8 +86,10 @@ public sealed class AutoFarmEngine
         CocDigitReader digitReader,
         InputHumanizer humanizer,
         SessionScheduler scheduler,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        TacticalCombat? tactical = null)
     {
+        _tactical = tactical;
         _config = config;
         _driver = driver;
         _detector = detector;
@@ -121,6 +125,7 @@ public sealed class AutoFarmEngine
 
         using var frame = _driver.CaptureFrame();
         var detection = _detector.Detect(frame);
+        _tactical?.Transition(detection.Screen);
 
         if (detection.Screen != GameScreen.Unknown)
         {
@@ -1008,6 +1013,7 @@ public sealed class AutoFarmEngine
                 $"Ended battle after loot stalled at G:{remaining.Gold:N0} E:{remaining.Elixir:N0}.");
         }
 
+        if (_tactical != null) await _tactical.ObserveAsync(frame,ct);
         await _driver.DelayAsync(CombatPollIntervalSeconds * 1000, ct);
         return new EngineStepReport(
             EngineStepOutcome.MonitoringCombat,

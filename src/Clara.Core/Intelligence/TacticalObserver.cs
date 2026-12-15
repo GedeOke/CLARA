@@ -8,6 +8,7 @@ public sealed class TacticalObserver(Func<Mat, IReadOnlyList<Detection>> detect)
 {
     private readonly TacticalPipeline _pipeline = new();
     private GameScreen _previous;
+    public void Reset() => _pipeline.Reset();
     public SpatialMaps Maps => _pipeline.Maps;
 
     public TacticalState Analyze(Mat frame, GameScreen screen, long milliseconds)

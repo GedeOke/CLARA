@@ -42,6 +42,7 @@ public sealed class AnalyzeCommand : Command<AnalyzeSettings>
             : new[] { settings.Input! };
         if (!settings.Live && files.Length == 0) throw new ArgumentException("No PNG captures found.");
         using var model = new VillageDetector(settings.Model);
+        using var digits = new CocDigitReader(config.DigitsDirectory);
         using var screens = new ScreenDetector(config.TemplatesDirectory, config.TemplateMatchThreshold);
         var driver = settings.Live ? new Win32GpgDriver(config,new InputHumanizer()) : null;
         var observer = new TacticalObserver(model.Detect);
@@ -62,6 +63,9 @@ public sealed class AnalyzeCommand : Command<AnalyzeSettings>
             long timestamp = settings.Live ? start : (long)i * settings.Interval;
             var timer = Stopwatch.StartNew();
             var state = observer.Analyze(frame, screen, timestamp);
+            var cards = screen is GameScreen.ActiveCombat or GameScreen.EnemyBaseScout
+                ? SpellBar.Read(frame,screens,digits).ToArray() : [];
+            state = state with { Recommendations = SpellBar.Plan(state,cards) };
             var elapsed = timer.Elapsed.TotalMilliseconds;
             if (screen is GameScreen.EnemyBaseScout or GameScreen.ActiveCombat) times.Add(elapsed);
             var entry = new {
@@ -69,7 +73,7 @@ public sealed class AnalyzeCommand : Command<AnalyzeSettings>
                 screen = screen.ToString(), analysisMs = elapsed, totalMs = clock.ElapsedMilliseconds - start,
                 tracks = state.Tracks.Select(t => new {t.Id,t.Item.Label,t.Item.Confidence,t.StrongHits,
                     t.Item.Box.X,t.Item.Box.Y,t.Item.Box.Width,t.Item.Box.Height,t.Dx,t.Dy}),
-                state.Clusters, state.Recommendations
+                cards, state.Clusters, state.Recommendations
             };
             report.WriteLine(JsonSerializer.Serialize(entry));
             Console.WriteLine($"{i} {screen} tracks={state.Tracks.Length} groups={state.Clusters.Length} " +

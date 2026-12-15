@@ -3,6 +3,7 @@ using System.Reflection;
 using Clara.Core.Automation;
 using Clara.Core.Branding;
 using Clara.Core.Config;
+using Clara.Core.Intelligence;
 using Clara.Core.Drivers;
 using Clara.Core.Economy;
 using Clara.Core.Humanizer;
@@ -499,6 +500,14 @@ public sealed class UpdateCommand : AsyncCommand<UpdateSettings>
 
 public sealed class RunSettings : BaseConfigSettings
 {
+    [CommandOption("--ai-model <PATH>")]
+    [Description("Enable tactical analysis during farming using a local ONNX file.")]
+    public string? AiModel { get; init; }
+
+    [CommandOption("--cast-spells")]
+    [Description("Opt in to experimental spell taps during active raids. Requires --ai-model.")]
+    public bool CastSpells { get; init; }
+
     [CommandOption("--max-steps <COUNT>")]
     [Description("Optional step cap (0 runs until stopped with F10 or Ctrl+C).")]
     [DefaultValue(0)]
@@ -522,6 +531,8 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck)
         {
             var forwardArgs = new List<string> { "run", "--config", settings.ConfigPath };
+            if (settings.AiModel != null) forwardArgs.AddRange(["--ai-model",Path.GetFullPath(settings.AiModel)]);
+            if (settings.CastSpells) forwardArgs.Add("--cast-spells");
             if (settings.MaxSteps > 0)
             {
                 forwardArgs.Add("--max-steps");
@@ -590,7 +601,11 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
             using var digitReader = new CocDigitReader(config.DigitsDirectory);
             var scheduler = new SessionScheduler(config.Session);
-            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler);
+            if (settings.CastSpells && settings.AiModel == null)
+                throw new ArgumentException("--cast-spells requires --ai-model.");
+            using var model = settings.AiModel == null ? null : new VillageDetector(settings.AiModel);
+            var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,settings.CastSpells);
+            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler, tactical:tactical);
 
             ClaraLog.Info(
                 "RunCommand",
