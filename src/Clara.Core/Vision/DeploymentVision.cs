@@ -11,7 +11,7 @@ public static class DeploymentVision
         if (count.HasValue) return count;
 
         // A siege machine has no multiplier. Never assume an unrecognized card is a singleton.
-        foreach (var template in new[] { "siege_card.png", "siege_ready.png" })
+        foreach (var template in new[] { "siege_card.png", "siege_ready.png", "siege_transition.png" })
         {
             if (detector.TryFindTemplate(frame, template, out var hit,
                     new Rect2D(slot.X - 8, slot.Y - 8, slot.Width + 40, slot.Height)) && hit.Confidence >= 0.92)
@@ -97,12 +97,19 @@ public static class DeploymentVision
                 Math.Abs((double)(l.P2.Y - l.P1.Y) / (l.P2.X - l.P1.X)) is > 0.62 and < 0.88)
             .Where(l => Math.Abs(l.P1.X - 480) + Math.Abs(l.P1.Y - 220) > 230)
             .ToArray();
-        if (!lines.Any(l => l.P1.X < 300) || !lines.Any(l => l.P1.X > 660)) return [];
+        var endpoints = lines.SelectMany(l => new[] { l.P1, l.P2 }).ToArray();
+        if (!endpoints.Any(p => p.X < 300) || !endpoints.Any(p => p.X > 660)) return [];
 
-        var hull = Cv2.ConvexHull(lines.SelectMany(l => new[] { l.P1, l.P2 }).ToArray());
+        // A single long diagonal may be the only evidence of a flank. In that case
+        // its corner can be missing, so keep drops beyond the entire visible extent.
+        var sparse = !lines.Any(l => Math.Max(l.P1.X, l.P2.X) < 300) ||
+                     !lines.Any(l => Math.Min(l.P1.X, l.P2.X) > 660);
+
+        var hull = Cv2.ConvexHull(endpoints);
         var points = new List<Point2D>();
         foreach (var side in new[] { -1, 1 })
         {
+            var limit = sparse ? hull.Max(p => side * (p.X - 480)) + 80 : 0;
             for (var index = -15; index <= 15; index++)
             {
                 int dy = index * side * 10;
@@ -116,7 +123,7 @@ public static class DeploymentVision
                     var x = a.X + (double)(y - a.Y) * (b.X - a.X) / (b.Y - a.Y);
                     outer = Math.Max(outer, side * (x - 480));
                 }
-                var distance = (int)Math.Ceiling(outer) + 38;
+                var distance = Math.Max(limit, (int)Math.Ceiling(outer) + 38);
                 if (outer < 160 || distance + Math.Abs(dy) * 1.3 > 510) continue;
                 var px = cx + side * distance;
                 var py = cy + dy;

@@ -37,7 +37,9 @@ public sealed class AutoFarmEngineTests : IDisposable
             ScreenTemplateNames.WallUpgradeRow,
             ScreenTemplateNames.UpgradeGoldButton,
             ScreenTemplateNames.UpgradeElixirButton,
-            ScreenTemplateNames.WallTitle, ScreenTemplateNames.WallConfirm, ScreenTemplateNames.WallGold, ScreenTemplateNames.WallElixir
+            ScreenTemplateNames.WallTitle, ScreenTemplateNames.WallConfirm, ScreenTemplateNames.WallGold, ScreenTemplateNames.WallElixir,
+            "chest_left.png", "chest_right.png", "star_bonus.png", "star_claim.png", "chest_tap.png", "chest_key.png",
+            "chest_continue.png", "chest_table.png", "chest_opening.png", "siege_transition.png"
         ];
 
         for (var i = 0; i < names.Length; i++)
@@ -726,6 +728,33 @@ public sealed class AutoFarmEngineTests : IDisposable
     }
 
     [Fact]
+    public void SiegeTransitionIsOneUnitOnlyInTheMatchingSlot()
+    {
+        var cfg = CreateTestConfig();
+        using var detector = new ScreenDetector(_templatesDir, cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var first = cfg.Rois.ArmyBarFirstSlot;
+        var second = first with { X = first.X + cfg.Rois.ArmySlotStepX };
+        using var frame = BuildFrame(("siege_transition.png", second.X + 17, second.Y + 6));
+        Assert.Null(DeploymentVision.ReadCard(frame, first, reader, detector));
+        Assert.Equal(1, DeploymentVision.ReadCard(frame, second, reader, detector));
+    }
+
+    [Fact]
+    public void LongDiagonalMayReachRightFlankOnlyAtItsSecondEndpoint()
+    {
+        using var frame = DeploymentFrame("ten", false);
+        // Four visible segments from a live scout where decorations covered the right corner.
+        foreach (var (x, y, endX, endY) in new[]
+            { (331, 409, 503, 539), (439, 326, 530, 257), (819, 204, 859, 236), (760, 549, 989, 377) })
+            Cv2.Line(frame, new Point(x, y), new Point(endX, endY), new Scalar(39, 130, 155));
+
+        var points = DeploymentVision.OutsideBoundary(frame);
+        Assert.NotEmpty(points);
+        Assert.All(points, p => Assert.True(p.X < 330 || p.X > 1050));
+    }
+
+    [Fact]
     public void BoundaryRejectsScatteredRedDecorations()
     {
         using var frame = DeploymentFrame("ten", false);
@@ -756,6 +785,93 @@ public sealed class AutoFarmEngineTests : IDisposable
         var points = DeploymentVision.OutsideBoundary(frame);
         Assert.NotEmpty(points);
         Assert.All(points, p => Assert.True(Math.Abs(p.X - 680) * 0.75 + Math.Abs(p.Y - 340) > 310));
+    }
+
+    [Fact]
+    public async Task RewardChestWaitsWithoutWatchdogTapsThenResumesAtHome()
+    {
+        var cfg = CreateTestConfig() with { MaxConsecutiveUnknownScreens = 2 };
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir, cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(cfg, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(cfg.Session));
+        using var partial = BuildFrame(("chest_left.png", 150, 423));
+        Assert.Equal(GameScreen.Unknown, detector.Detect(partial).Screen);
+        for (var i = 0; i < 3; i++)
+        {
+            driver.EnqueueFrame(BuildFrame(("chest_left.png", 150, 423), ("chest_right.png", 1110, 318)));
+            var step = await engine.RunStepAsync();
+            Assert.Equal(GameScreen.RewardChest, step.DetectedScreen);
+            Assert.Equal(EngineStepOutcome.WaitingForRewardChest, step.Outcome);
+            Assert.False(step.StopRun);
+        }
+        Assert.Empty(driver.Taps);
+        Assert.Equal(0, driver.EscapeCalls);
+        Assert.Equal(0, engine.Stats.WatchdogRecoveries);
+        driver.EnqueueFrame(BuildHomeFrame("5000000", "2000000", "20000", "1/5"));
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
+    }
+
+    [Fact]
+    public async Task StarBonusWaitsForClaimBeforeStartingAnotherRaid()
+    {
+        var cfg = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir, cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(cfg, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(cfg.Session));
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.ReturnHomeButton, 565, 608)));
+        driver.EnqueueFrame(BuildHomeFrame("5000000", "2000000", "20000", "1/5"));
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.AttackButton, 100, 600),
+            ("star_bonus.png", 500, 165), ("star_claim.png", 650, 552)));
+        driver.EnqueueFrame(BuildHomeFrame("5000000", "2000000", "20000", "1/5"));
+        Assert.Equal(EngineStepOutcome.ReturnedHome, (await engine.RunStepAsync()).Outcome);
+        await engine.RunStepAsync();
+        Assert.Single(driver.Taps);
+        Assert.Equal(EngineStepOutcome.RecoveredFromPopup, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(new Point2D(678, 570), driver.Taps[1]);
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
+    }
+
+    [Fact]
+    public async Task RewardChestTapsOnlyWithPromptAndStopsWhenStuck()
+    {
+        var cfg = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir, cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(cfg, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(cfg.Session));
+        for (var i = 0; i < 6; i++)
+        {
+            driver.EnqueueFrame(BuildFrame(("chest_left.png", 150, 423), ("chest_right.png", 1110, 318),
+                ("chest_tap.png", 630, 174), ("chest_key.png", 581, 590)));
+            var step = await engine.RunStepAsync();
+            Assert.Equal(i == 5, step.StopRun);
+            Assert.Equal(Math.Min(i + 1, 5), driver.Taps.Count);
+        }
+        Assert.All(driver.Taps, p => Assert.Equal(new Point2D(680, 380), p));
+    }
+
+    [Fact]
+    public async Task ChestResultRequiresTableAndContinue()
+    {
+        var cfg = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir, cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(cfg, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(cfg.Session));
+        using var partial = BuildFrame(("chest_continue.png", 592, 603));
+        Assert.Equal(GameScreen.Unknown, detector.Detect(partial).Screen);
+        driver.EnqueueFrame(BuildFrame(("chest_opening.png", 374, 487)));
+        Assert.Equal(EngineStepOutcome.WaitingForRewardChest, (await engine.RunStepAsync()).Outcome);
+        Assert.Empty(driver.Taps);
+        driver.EnqueueFrame(BuildFrame(("chest_continue.png", 592, 603), ("chest_table.png", 397, 430)));
+        Assert.Equal(EngineStepOutcome.RecoveredFromPopup, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(new Point2D(620, 621), Assert.Single(driver.Taps));
     }
 
     private BotConfig CreateTestConfig() => new()

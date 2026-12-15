@@ -18,11 +18,18 @@ public enum GameScreen
     ArmyConfirmMenu,
     AttackMenu,
     CloudSearching,
-    HomeVillage
+    HomeVillage,
+    RewardChest,
+    StarBonusPopup,
+    ChestResult
 }
 
 public static class ScreenTemplateNames
 {
+    public const string StarBonus = "star_bonus.png";
+    public const string StarClaim = "star_claim.png";
+    public const string ChestLeft = "chest_left.png";
+    public const string ChestRight = "chest_right.png";
     public const string DisconnectPopup = "disconnect_popup.png";
     public const string MaintenancePopup = "maintenance_popup.png";
     public const string UnderAttackPopup = "under_attack_popup.png";
@@ -166,6 +173,12 @@ public sealed class ScreenDetector : IDisposable
             return new ScreenDetectionResult(GameScreen.Unknown, 0.0, default);
         }
 
+        // The village attack button remains visible underneath the Star Bonus dialog.
+        if (TryFindTemplate(frame, ScreenTemplateNames.StarBonus, out var title, new Rect2D(390, 110, 580, 150)) &&
+            TryFindTemplate(frame, ScreenTemplateNames.StarClaim, out var claim, new Rect2D(530, 480, 300, 180)))
+            return new ScreenDetectionResult(GameScreen.StarBonusPopup,
+                Math.Min(title.Confidence, claim.Confidence), claim.Bounds);
+
         (string Template, GameScreen Screen)[] orderedChecks =
         [
             (ScreenTemplateNames.DisconnectPopup, GameScreen.DisconnectPopup),
@@ -229,6 +242,20 @@ public sealed class ScreenDetector : IDisposable
                 bestMissTemplate = templateName;
             }
         }
+
+        if (TryFindTemplate(frame, "chest_table.png", out var table, new Rect2D(340, 370, 260, 190)) &&
+            TryFindTemplate(frame, "chest_continue.png", out var next, new Rect2D(520, 550, 310, 150)))
+            return new ScreenDetectionResult(GameScreen.ChestResult,
+                Math.Min(table.Confidence, next.Confidence), next.Bounds);
+
+        if (TryFindTemplate(frame, "chest_opening.png", out var opening, new Rect2D(305, 410, 300, 250)))
+            return new ScreenDetectionResult(GameScreen.RewardChest, opening.Confidence, default);
+
+        // The chest lid, star count and reward change. Both sides of the table stay visible.
+        if (TryFindTemplate(frame, ScreenTemplateNames.ChestLeft, out var left, new Rect2D(80, 350, 310, 230)) &&
+            TryFindTemplate(frame, ScreenTemplateNames.ChestRight, out var right, new Rect2D(990, 230, 290, 270)))
+            return new ScreenDetectionResult(GameScreen.RewardChest,
+                Math.Min(left.Confidence, right.Confidence), default);
 
         ClaraLog.Warn(
             "ScreenDetector",

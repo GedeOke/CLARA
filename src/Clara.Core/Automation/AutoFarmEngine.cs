@@ -32,7 +32,9 @@ public enum EngineStepOutcome
     SurrenderedEarlyForEfficiency,
     ReturnedHome,
     UnknownScreenWaiting,
-    WatchdogRecoveryTriggered
+    WatchdogRecoveryTriggered,
+    WaitingForRewardChest,
+    WaitingForVillage
 }
 
 public readonly record struct EngineStepReport(
@@ -69,6 +71,9 @@ public sealed class AutoFarmEngine
     private int _wallsDrainedInVisit;
     private int _currentNextCount;
     private int _consecutiveUnknownScreens;
+    private int _chestChecks;
+    private int _chestTaps;
+    private bool _awaitVillageRewards;
     private int _consecutiveCloudSteps;
     private int _stepSequence;
 
@@ -127,9 +132,22 @@ public sealed class AutoFarmEngine
             _consecutiveCloudSteps = 0;
         }
 
+        if (detection.Screen != GameScreen.RewardChest && detection.Screen != GameScreen.Unknown)
+        {
+            _chestChecks = 0;
+            _chestTaps = 0;
+        }
+        if (_awaitVillageRewards && detection.Screen == GameScreen.HomeVillage)
+        {
+            _awaitVillageRewards = false;
+            await _driver.DelayAsync(1600, cancellationToken);
+            return new EngineStepReport(EngineStepOutcome.WaitingForVillage, detection.Screen,
+                "Waiting for post-battle rewards before opening Attack.");
+        }
         var report = detection.Screen switch
         {
-            GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
+            GameScreen.RewardChest => await HandleRewardChestAsync(frame, cancellationToken),
+            GameScreen.ChestResult or GameScreen.StarBonusPopup or GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
                 await HandlePopupAsync(detection, cancellationToken),
             GameScreen.PickRewardPopup =>
                 await HandlePickRewardPopupAsync(cancellationToken),
@@ -163,12 +181,34 @@ public sealed class AutoFarmEngine
         return report;
     }
 
+    private async Task<EngineStepReport> HandleRewardChestAsync(Mat frame, CancellationToken ct)
+    {
+        var ready = _detector.TryFindTemplate(frame, "chest_tap.png", out _, new Rect2D(500, 75, 360, 190)) &&
+                    _detector.TryFindTemplate(frame, "chest_key.png", out _, new Rect2D(500, 535, 360, 170));
+        if (++_chestChecks >= 15 || (ready && _chestTaps >= 5))
+            return new EngineStepReport(EngineStepOutcome.WaitingForRewardChest, GameScreen.RewardChest,
+                "Reward chest did not clear. Stopping without further input.", true);
+        if (ready)
+        {
+            _chestTaps++;
+            await _driver.TapAsync(new Point2D(680, 380), ct);
+        }
+        await _driver.DelayAsync(ready ? 1200 : 750, ct);
+        return new EngineStepReport(EngineStepOutcome.WaitingForRewardChest, GameScreen.RewardChest,
+            ready ? $"Tapped prompted reward chest ({_chestTaps})." : "Waiting for reward chest animation.");
+    }
+
     private async Task<EngineStepReport> HandlePopupAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
-        await TapInsideAsync(detection.MatchedBounds, ct);
+        if (detection.Screen is GameScreen.StarBonusPopup or GameScreen.ChestResult)
+        {
+            await _driver.TapAsync(detection.MatchedBounds.Center, ct);
+            _awaitVillageRewards = false;
+        }
+        else await TapInsideAsync(detection.MatchedBounds, ct);
         Stats.PopupsRecovered++;
 
-        var delayMs = detection.Screen == GameScreen.DisconnectPopup
+        var delayMs = detection.Screen is GameScreen.DisconnectPopup or GameScreen.StarBonusPopup or GameScreen.ChestResult
             ? _humanizer.NextDelayMs(1800, 3200)
             : _humanizer.NextDelayMs(8000, 14000);
         await _driver.DelayAsync(delayMs, ct);
@@ -977,6 +1017,7 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> HandleBattleEndSummaryAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
+        _awaitVillageRewards = true;
         if (_lastValidLoot is { } last && _activeRaidInitialLoot.HasValue)
             CreditLootDelta(last);
         _readFailures = 0;
@@ -986,7 +1027,7 @@ public sealed class AutoFarmEngine
         return new EngineStepReport(
             EngineStepOutcome.ReturnedHome,
             GameScreen.BattleEndSummary,
-            "Returned to Home Village.");
+            "Tapped Return Home. Waiting for village.");
     }
 
     private async Task<EngineStepReport> HandleUnknownScreenAsync(Mat frame, DateTimeOffset now, CancellationToken ct)
