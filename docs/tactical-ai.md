@@ -33,7 +33,11 @@ The printed output directory contains frames.jsonl with track IDs, confidence, b
 
 `run --ai-model models/village.onnx` runs normal farming and logs tactical observations during active combat. The optional `--cast-spells` flag enables experimental game input. Automated play can lead to an account ban under [Supercell's rules](https://supercell.com/en/safe-and-fair-play/). Use `analyze` for observation without gameplay input.
 
-The spell controller only runs during a CLARA-initiated raid on readable combat frames. It attempts at most one card per eligible poll. A raised matched icon and a fresh combat screen are required before the map tap. A failed check blocks that card for the rest of the raid. Card depletion needs a visible decrement or a greyed x0. Popups and long gaps discard tracking history. The normal loot and duration limits still take precedence.
+Use `--max-raids 5` to end a session at the home village after five raids. A positive `--max-steps` provides a separate step limit. With both limits the first one reached wins. The optional `--record-frames` requires a step limit and saves each capture to a new raid folder under the configured log directory. A step may capture several images. Allow enough disk space for hundreds of PNGs and keep the folder private.
+
+A selected spell has an enlarged icon and a white border. CLARA checks the selected appearance and the stock count separately. If a reward hides the first frame after a map tap, the same spell stays blocked until a later combat frame in this raid shows exactly one fewer unit. The log records that result as `SpellConfirmedLater`. A cancelled selection cannot trigger a deferred confirmation.
+
+The spell controller only runs during a CLARA-initiated raid on readable combat frames. It attempts at most one card per eligible poll. A matching selected icon and a fresh combat screen are required before the map tap. Failed selection or an unconfirmed debit blocks further taps on that card. Card depletion needs a visible decrement or a greyed x0. Popups and long gaps discard tracking history. The normal loot and duration limits still take precedence.
 
 ## Limits and model contract
 

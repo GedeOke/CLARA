@@ -500,6 +500,14 @@ public sealed class UpdateCommand : AsyncCommand<UpdateSettings>
 
 public sealed class RunSettings : BaseConfigSettings
 {
+    [CommandOption("--max-raids <COUNT>")]
+    [Description("Stop at home after this many raids. Zero means unlimited.")]
+    public int MaxRaids { get; init; }
+
+    [CommandOption("--record-frames")]
+    [Description("Save PNGs of game captures under logs for replay. Requires --max-steps.")]
+    public bool RecordFrames { get; init; }
+
     [CommandOption("--ai-model <PATH>")]
     [Description("Enable tactical analysis during farming using a local ONNX file.")]
     public string? AiModel { get; init; }
@@ -523,6 +531,9 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RunSettings settings)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxRaids);
+        if (settings.RecordFrames && settings.MaxSteps <= 0)
+            throw new ArgumentException("--record-frames requires a positive --max-steps");
         ClaraLog.Info("CliCommand", "RunStart", ("config", settings.ConfigPath), ("maxSteps", settings.MaxSteps));
         ClaraBanner.Render(AnsiConsole.Console);
 
@@ -531,6 +542,8 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck)
         {
             var forwardArgs = new List<string> { "run", "--config", settings.ConfigPath };
+            if (settings.MaxRaids > 0) forwardArgs.AddRange(["--max-raids", settings.MaxRaids.ToString()]);
+            if (settings.RecordFrames) forwardArgs.Add("--record-frames");
             if (settings.AiModel != null) forwardArgs.AddRange(["--ai-model",Path.GetFullPath(settings.AiModel)]);
             if (settings.CastSpells) forwardArgs.Add("--cast-spells");
             if (settings.MaxSteps > 0)
@@ -575,7 +588,21 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         }
 
         var humanizer = new InputHumanizer();
-        var driver = new Win32GpgDriver(config, humanizer);
+        Action<Mat>? record = null;
+        if (settings.RecordFrames)
+        {
+            var folder = Path.Combine(config.LogsDirectory,$"raid-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-{Environment.ProcessId}");
+            Directory.CreateDirectory(folder);
+            Console.WriteLine($"Replay directory {folder}");
+            int index = 0;
+            record = frame =>
+            {
+                var file = Path.Combine(folder,$"raw{index++:D4}.png");
+                if (!Cv2.ImWrite(file,frame)) throw new IOException("Could not record frame.");
+                ClaraLog.Debug("RunCommand","FrameRecorded",("image",file));
+            };
+        }
+        var driver = new Win32GpgDriver(config, humanizer) { FrameRecorder = record };
         var window = driver.FindWindowOrThrow();
 
         using var cts = new CancellationTokenSource();
@@ -605,7 +632,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 throw new ArgumentException("--cast-spells requires --ai-model.");
             using var model = settings.AiModel == null ? null : new VillageDetector(settings.AiModel);
             var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,settings.CastSpells);
-            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler, tactical:tactical);
+            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler, tactical:tactical, maxRaids:settings.MaxRaids);
 
             ClaraLog.Info(
                 "RunCommand",
@@ -642,7 +669,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
                         if (lastReport.StopRun || (settings.MaxSteps > 0 && step >= settings.MaxSteps))
                         {
-                            ClaraLog.Info("RunCommand", lastReport.StopRun ? "CounterReadStop" : "ReachedMaxSteps", ("steps", step));
+                            ClaraLog.Info("RunCommand", lastReport.StopRun ? lastReport.Outcome.ToString() : "ReachedMaxSteps", ("steps", step));
                             break;
                         }
                     }
@@ -662,7 +689,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
                                 if (lastReport.StopRun || (settings.MaxSteps > 0 && step >= settings.MaxSteps))
                                 {
-                                    ClaraLog.Info("RunCommand", lastReport.StopRun ? "CounterReadStop" : "ReachedMaxSteps", ("steps", step));
+                                    ClaraLog.Info("RunCommand", lastReport.StopRun ? lastReport.Outcome.ToString() : "ReachedMaxSteps", ("steps", step));
                                     break;
                                 }
                             }
@@ -675,7 +702,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 AnsiConsole.MarkupLine("[yellow]CLARA stopped by user interrupt (F10 / Ctrl+C).[/]");
             }
 
-            return lastReport.StopRun ? 3 : 0;
+            return lastReport.StopRun && lastReport.Outcome != EngineStepOutcome.RaidLimitReached ? 3 : 0;
         }
         finally
         {

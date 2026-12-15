@@ -213,7 +213,22 @@ public sealed class Win32GpgDriver : IDeviceDriver
         }
     }
 
-    public Mat CaptureFrame() => CaptureFrame(true);
+    public Action<Mat>? FrameRecorder { get; init; }
+
+    public Mat CaptureFrame()
+    {
+        var frame = CaptureFrame(true);
+        try
+        {
+            FrameRecorder?.Invoke(frame);
+            return frame;
+        }
+        catch
+        {
+            frame.Dispose();
+            throw;
+        }
+    }
     public Mat CapturePassiveFrame() => CaptureFrame(false);
 
     private unsafe Mat CaptureFrame(bool allowForeground)

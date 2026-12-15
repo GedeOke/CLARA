@@ -35,7 +35,8 @@ public enum EngineStepOutcome
     UnknownScreenWaiting,
     WatchdogRecoveryTriggered,
     WaitingForRewardChest,
-    WaitingForVillage
+    WaitingForVillage,
+    RaidLimitReached
 }
 
 public readonly record struct EngineStepReport(
@@ -61,6 +62,7 @@ public sealed class AutoFarmEngine
     private readonly SessionScheduler _scheduler;
     private readonly Func<DateTimeOffset> _clock;
     private readonly TacticalCombat? _tactical;
+    private readonly int _maxRaids;
 
     private EconomyDecision _pendingEconomyDecision = new(EconomyActionKind.None, ResourceCurrency.None, string.Empty);
     private EnemyLoot? _activeRaidInitialLoot;
@@ -87,8 +89,11 @@ public sealed class AutoFarmEngine
         InputHumanizer humanizer,
         SessionScheduler scheduler,
         Func<DateTimeOffset>? clock = null,
-        TacticalCombat? tactical = null)
+        TacticalCombat? tactical = null,
+        int maxRaids = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxRaids);
+        _maxRaids = maxRaids;
         _tactical = tactical;
         _config = config;
         _driver = driver;
@@ -264,6 +269,10 @@ public sealed class AutoFarmEngine
         _currentNextCount = 0;
         _activeRaidInitialLoot = null;
         _pendingEconomyDecision = default;
+
+        if (_maxRaids > 0 && Stats.RaidsCompleted >= _maxRaids)
+            return new EngineStepReport(EngineStepOutcome.RaidLimitReached,GameScreen.HomeVillage,
+                $"Completed {Stats.RaidsCompleted} raids and returned to the village.",true);
 
         if (ReadVillageResources(frame, out var attackOnly) is not { } resources)
         {

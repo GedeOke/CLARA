@@ -1,6 +1,5 @@
 using Clara.Core.Drivers;
 using Clara.Core.Logging;
-using Clara.Core.Primitives;
 using Clara.Core.Vision;
 using OpenCvSharp;
 
@@ -42,6 +41,12 @@ public sealed class TacticalCombat(VillageDetector model, ScreenDetector screens
             return;
         }
 
+        // Popups may hide the first post-cast frame. Confirm on a later frame of this raid.
+        var zeros = _caster.Pending.Where(c => SpellBar.IsSpent(frame,c,screens,digits))
+            .Select(c => c with { Count = 0 }).ToArray();
+        foreach (var previous in _caster.Reconcile(cards.Concat(zeros)))
+            ClaraLog.Info("TacticalCombat","SpellConfirmedLater",("name",previous.Name),
+                ("before",previous.Count),("after",previous.Count - 1));
         var plans = SpellBar.Plan(state,cards);
         ClaraLog.Info("TacticalCombat","Observed",("objects",state.Tracks.Length),
             ("clusters",state.Clusters.Length),("plans",string.Join(", ", plans.Select(p => $"{p.Spell} {p.Score:F2}"))));
@@ -65,14 +70,12 @@ public sealed class TacticalCombat(VillageDetector model, ScreenDetector screens
                 }
                 var current = SpellBar.Read(capture,screens,digits).FirstOrDefault(c => c.Name == card.Name);
                 if (current != null || card.Count != 1) return current;
-                var slot = new Rect2D(card.X - 35,626,70,86);
-                return Automation.AutoFarmEngine.IsArmySlotGreyedOut(capture,slot) &&
-                    DeploymentVision.Count(capture,slot,digits) == 0 ? card with { Count = 0 } : null;
+                return SpellBar.IsSpent(capture,card,screens,digits) ? card with { Count = 0 } : null;
             }
 
             bool verified = await _caster.TryCastAsync(card,plan,Read,ct);
             ClaraLog.Info("TacticalCombat","SpellAttempt",("name",card.Name),("before",card.Count),
-                ("verified",verified),("x",plan.X),("y",plan.Y),("reason",plan.Evidence));
+                ("verified",verified),("after",verified ? card.Count - 1 : (int?)null),("x",plan.X),("y",plan.Y),("reason",plan.Evidence));
             break;
         }
     }

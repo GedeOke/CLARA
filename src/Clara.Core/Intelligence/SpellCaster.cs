@@ -6,7 +6,7 @@ using OpenCvSharp;
 
 namespace Clara.Core.Intelligence;
 
-public record SpellCard(string Name, int X, int Y, int Count);
+public record SpellCard(string Name, int X, int Y, int Count, bool Selected = false);
 
 public static class SpellBar
 {
@@ -16,15 +16,33 @@ public static class SpellBar
     {
         foreach (var name in Names)
         {
-            var template = $"spell_{name.ToLowerInvariant()}.png";
-            if (!screens.TryFindTemplate(frame,template,out var hit,new Rect2D(700,614,470,100)) ||
-                hit.Confidence < .92) continue;
+            var stem = $"spell_{name.ToLowerInvariant()}";
+            var bar = new Rect2D(700,614,470,100);
+            // The selected card grows and gains a white border. Its center only shifts by 2-3 px.
+            bool selected = screens.TryFindTemplate(frame,stem + "_selected.png",out var hit,bar) &&
+                            hit.Confidence >= .92;
+            if (!selected && name is "Freeze" or "Earthquake")
+                selected = screens.TryFindTemplate(frame,stem + "_selecting.png",out hit,bar) &&
+                           hit.Confidence >= .92;
+            if (!selected && (!screens.TryFindTemplate(frame,stem + ".png",out hit,bar) ||
+                              hit.Confidence < .92)) continue;
             var center = hit.Bounds.Center;
             var slot = new Rect2D(center.X-35,626,70,86);
             if (AutoFarmEngine.IsArmySlotGreyedOut(frame,slot)) continue;
             if (DeploymentVision.Count(frame,slot,digits) is int count && count is > 0 and <= 12)
-                yield return new SpellCard(name,center.X,center.Y,count);
+                yield return new SpellCard(name,center.X,center.Y,count,selected);
         }
+    }
+
+    public static bool IsSpent(Mat frame, SpellCard previous, ScreenDetector screens, CocDigitReader digits)
+    {
+        if (previous.Count != 1) return false;
+        var slot = new Rect2D(previous.X - 35,626,70,86);
+        if (!AutoFarmEngine.IsArmySlotGreyedOut(frame,slot)) return false;
+        // A depleted badge is dark grey, below the white multiplier mask.
+        return DeploymentVision.Count(frame,slot,digits) == 0 ||
+            (screens.TryFindTemplate(frame,"spell_empty_badge.png",out var hit,
+                new Rect2D(previous.X-4,617,48,36)) && hit.Confidence >= .94);
     }
 
     public static Recommendation[] Plan(TacticalState state, SpellCard[] cards)
@@ -53,7 +71,27 @@ public static class SpellBar
 public sealed class SpellCaster(IDeviceDriver driver)
 {
     private readonly Dictionary<string,int> _remaining = [];
-    public void Reset() => _remaining.Clear();
+    private readonly Dictionary<string,SpellCard> _pending = [];
+    public IEnumerable<SpellCard> Pending => _pending.Values;
+    public void Reset()
+    {
+        _remaining.Clear();
+        _pending.Clear();
+    }
+
+    public List<SpellCard> Reconcile(IEnumerable<SpellCard> visible)
+    {
+        var confirmed = new List<SpellCard>();
+        foreach (var current in visible)
+        {
+            if (!_pending.TryGetValue(current.Name,out var previous) ||
+                Math.Abs(previous.X-current.X) > 8 || current.Count != previous.Count-1) continue;
+            _remaining[current.Name] = current.Count;
+            _pending.Remove(current.Name);
+            confirmed.Add(previous);
+        }
+        return confirmed;
+    }
 
     public async Task<bool> TryCastAsync(SpellCard card, Recommendation target, Func<Mat,SpellCard?> read,
         CancellationToken ct)
@@ -66,20 +104,18 @@ public sealed class SpellCaster(IDeviceDriver driver)
 
         // Block until the UI confirms that exactly one spell was consumed.
         _remaining[card.Name] = 0;
-        if (card.Y > 662) await driver.TapAsync(new Point2D(card.X,card.Y),ct);
-        await driver.DelayAsync(220,ct);
+        if (!card.Selected) await driver.TapAsync(new Point2D(card.X,card.Y),ct);
+        await driver.DelayAsync(360,ct);
         using var selected = driver.CaptureFrame();
         var ready = read(selected);
-        if (ready == null || ready.Y is < 651 or > 662 || ready.Name != card.Name || ready.Count != card.Count ||
+        if (ready == null || !ready.Selected || ready.Name != card.Name || ready.Count != card.Count ||
             Math.Abs(ready.X-card.X) > 8) return false;
         await driver.TapAsync(new Point2D(target.X,target.Y),ct);
+        _pending[card.Name] = card;
         await driver.DelayAsync(450,ct);
         using var after = driver.CaptureFrame();
         var debit = read(after);
-        if (debit == null || debit.Name != card.Name || debit.Count != card.Count - 1 ||
-            Math.Abs(debit.X-card.X) > 8) return false;
-        _remaining[card.Name] = debit.Count;
-        return true;
+        return debit != null && Reconcile([debit]).Count == 1;
     }
 
     public bool Available(SpellCard card) => !_remaining.TryGetValue(card.Name,out int expected) || expected == card.Count;

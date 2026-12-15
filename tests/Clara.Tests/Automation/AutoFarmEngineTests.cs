@@ -884,7 +884,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         var spells = new SpellCaster(driver);
         driver.EnqueueFrame(BuildFrame());
         driver.EnqueueFrame(BuildFrame());
-        var readings = new Queue<SpellCard?>([card with { Y = 659 }, card with { Count = 5 }]);
+        var readings = new Queue<SpellCard?>([card with { Y = 659, Selected = true }, card with { Count = 5 }]);
         Assert.True(await spells.TryCastAsync(card, target, _ => readings.Dequeue(), default));
         Assert.Equal(new[] { new Point2D(840,668), new Point2D(600,360) }, driver.Taps);
         Assert.False(await spells.TryCastAsync(card, target, _ => card, default));
@@ -901,7 +901,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.False(await spells.TryCastAsync(card, target, _ => null, default));
         Assert.Single(driver.Taps);
         spells.Reset();
-        Assert.False(await spells.TryCastAsync(card, target, _ => card with { Y = 659 }, default));
+        Assert.False(await spells.TryCastAsync(card, target, _ => card with { Y = 659, Selected = true }, default));
         Assert.False(await spells.TryCastAsync(card, target, _ => card, default));
         Assert.Equal(3, driver.Taps.Count);
     }
@@ -934,6 +934,62 @@ public sealed class AutoFarmEngineTests : IDisposable
         using var frame = BuildFrame((ScreenTemplateNames.SurrenderButton,100,560),
             (ScreenTemplateNames.DisconnectPopup,560,320));
         Assert.Equal(GameScreen.DisconnectPopup,TacticalObserver.Classify(frame,detector));
+    }
+
+    [Fact]
+    public async Task RaidLimitStopsAtHomeAfterRewardsWithoutOpeningAnotherSearch()
+    {
+        var cfg = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        for (int i = 0; i < 2; i++) driver.EnqueueFrame(BuildEnemyScoutFrame("900 000","850 000","6 200"));
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.ReturnHomeButton,565,608)));
+        for (int i = 0; i < 2; i++) driver.EnqueueFrame(BuildHomeFrame("5000000","2000000","20000","1/5"));
+        using var detector = new ScreenDetector(_templatesDir,cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(cfg,driver,detector,reader,new InputHumanizer(new Random(17)),
+            new SessionScheduler(cfg.Session),maxRaids:1);
+        Assert.Equal(EngineStepOutcome.DeployedArmy,(await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.ReturnedHome,(await engine.RunStepAsync()).Outcome);
+        Assert.Equal(EngineStepOutcome.WaitingForVillage,(await engine.RunStepAsync()).Outcome);
+        var taps = driver.Taps.Count;
+        var last = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.RaidLimitReached,last.Outcome);
+        Assert.True(last.StopRun);
+        Assert.Equal(taps,driver.Taps.Count);
+    }
+
+    [Fact]
+    public async Task SpellObscuredAfterMapTapReconcilesOnceWithoutRetapping()
+    {
+        var driver = new ScriptedFakeDriver();
+        var caster = new SpellCaster(driver);
+        var card = new SpellCard("Lightning",841,665,6);
+        var target = new Recommendation("Lightning",726,502,.84,"ad");
+        var checks = new Queue<SpellCard?>([card with { Selected=true },null]);
+        Assert.False(await caster.TryCastAsync(card,target,_ => checks.Dequeue(),default));
+        Assert.False(caster.Available(card));
+        Assert.Empty(caster.Reconcile([]));
+        Assert.Empty(caster.Reconcile([card]));
+        var lower = card with { Count=5 };
+        Assert.Equal(card,Assert.Single(caster.Reconcile([lower])));
+        Assert.True(caster.Available(lower));
+        Assert.Empty(caster.Reconcile([lower]));
+        Assert.Equal(2,driver.Taps.Count);
+    }
+
+    [Fact]
+    public async Task NeverInferDebitFromSelectionAloneOrAnotherRaid()
+    {
+        var caster = new SpellCaster(new ScriptedFakeDriver());
+        var card = new SpellCard("Freeze",917,665,2);
+        var target = new Recommendation("Freeze",470,320,.84,"inferno");
+        Assert.False(await caster.TryCastAsync(card,target,_ => null,default));
+        Assert.Empty(caster.Reconcile([card with { Count=1 }]));
+        caster.Reset();
+        var checks = new Queue<SpellCard?>([card with { Selected=true },null]);
+        Assert.False(await caster.TryCastAsync(card,target,_ => checks.Dequeue(),default));
+        caster.Reset();
+        Assert.Empty(caster.Reconcile([card with { Count=1 }]));
     }
 
     private BotConfig CreateTestConfig() => new()

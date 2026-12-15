@@ -63,6 +63,53 @@ public class TacticalTests
         Assert.True(only.Score < .45);
     }
 
+    [Theory]
+    [InlineData("Lightning",841,6)]
+    [InlineData("Earthquake",765,3)]
+    [InlineData("Freeze",917,2)]
+    public void ReadEnlargedSpellWithVisibleBadge(string name,int x,int count)
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../"));
+        using var detector = new ScreenDetector(Path.Combine(root,"assets/templates"),.82);
+        using var digits = new CocDigitReader(Path.Combine(root,"assets/digits"));
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        using var image = Cv2.ImRead(Path.Combine(root,"tests/Clara.Tests/Vision/Fixtures",
+            $"selected-{name.ToLowerInvariant()}.png"));
+        using var region = new Mat(frame,new Rect(x-40,615,80,105));
+        image.CopyTo(region);
+        var card = Assert.Single(SpellBar.Read(frame,detector,digits));
+        Assert.True(card.Selected);
+        Assert.Equal(name,card.Name);
+        Assert.Equal(count,card.Count);
+    }
+
+    [Theory]
+    [InlineData("hud-gold-6883262",6883262)]
+    [InlineData("hud-elixir-5971571",5971571)]
+    public void ReadVillageBalancesAfterTacticalRaid(string sample,long expected)
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../"));
+        using var reader = new CocDigitReader(Path.Combine(root,"assets/digits"));
+        using var crop = Cv2.ImRead(Path.Combine(root,"tests/Clara.Tests/Vision/Fixtures",sample+".png"));
+        Assert.Equal(expected,reader.Inspect(crop).Value);
+    }
+
+    [Fact]
+    public void SpentSpellNeedsBothGreyCardAndZeroBadge()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../"));
+        using var detector = new ScreenDetector(Path.Combine(root,"assets/templates"),.82);
+        using var digits = new CocDigitReader(Path.Combine(root,"assets/digits"));
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        var card = new SpellCard("Freeze",917,665,1);
+        Assert.False(SpellBar.IsSpent(frame,card,detector,digits));
+        using var crop = Cv2.ImRead(Path.Combine(root,"tests/Clara.Tests/Vision/Fixtures/spent-freeze.png"));
+        using var region = new Mat(frame,new Rect(877,615,80,105));
+        crop.CopyTo(region);
+        Assert.True(SpellBar.IsSpent(frame,card,detector,digits));
+        Assert.False(SpellBar.IsSpent(frame,card with {X=841},detector,digits));
+    }
+
     private static Detection Box(int x, float score = .8f, string label = "ad") =>
         new(label, new Rect(x, 300, 42, 42), score);
 
