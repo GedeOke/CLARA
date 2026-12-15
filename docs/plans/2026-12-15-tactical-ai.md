@@ -9,6 +9,6 @@
 Keep screenshots and externally licensed model weights local. Never interpret COCO classes as village labels. Track only observed classes. Reject stale decisions across scene changes.
 
 ## Milestones
-- [ ] Assert preprocessing, output contracts and suppression on fixtures. Implement CPU inference and replay real local frames.
-- [ ] Test identity, missed detections, clustering, scoring and resets. Implement tracking and spatial analysis.
-- [ ] Exercise the same pipeline from the CLI on replay and read-only live captures. Measure latency, inspect annotated frames, run all tests and package.
+- [x] Assert preprocessing, output contracts and suppression on fixtures. Implement CPU inference and replay real local frames.
+- [x] Test identity, missed detections, clustering, scoring and resets. Implement tracking and spatial analysis.
+- [x] Exercise the same pipeline from the CLI on replay and read-only live captures. Measure latency, inspect annotated frames, run all tests and package.

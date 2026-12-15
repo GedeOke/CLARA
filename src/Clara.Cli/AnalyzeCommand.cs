@@ -56,7 +56,7 @@ public sealed class AnalyzeCommand : Command<AnalyzeSettings>
         for (int i = 0; i < count; i++)
         {
             long start = clock.ElapsedMilliseconds;
-            using var frame = driver?.CaptureFrame() ?? Cv2.ImRead(files[i]);
+            using var frame = driver?.CapturePassiveFrame() ?? Cv2.ImRead(files[i]);
             if (frame.Empty() || frame.Width != 1280 || frame.Height != 720)
                 throw new InvalidDataException($"Frame {i} must be a readable 1280x720 image.");
             var screen = TacticalObserver.Classify(frame,screens);

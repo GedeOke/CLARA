@@ -15,6 +15,10 @@
 
 ---
 
+## Local tactical analysis
+
+Use [the tactical guide](docs/tactical-ai.md) to prepare an optional CPU model, replay captures and inspect annotated maps. The `analyze` command never sends game input. The existing `run` command still drives the game. It only attempts experimental spell casts when explicitly enabled with a model and `--cast-spells`.
+
 ## Why CLARA Exists
 
 Clash of Clans removed troop training timers, spell brewing queues, and hero recovery cooldowns in the *Clash Anytime* update. Armies are ready instantaneously, which shifts unattended farming constraints from army timers to three new bottlenecks:

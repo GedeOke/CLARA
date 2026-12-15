@@ -48,6 +48,9 @@ try {
     Copy-Item (Join-Path $repoRoot "config\appsettings.json") (Join-Path $releaseDir "config\appsettings.json") -Force
     Copy-Item (Join-Path $repoRoot "assets") (Join-Path $releaseDir "assets") -Recurse -Force
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "docs") | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $releaseDir "scripts") | Out-Null
+    Copy-Item (Join-Path $repoRoot "scripts/export-village.py") (Join-Path $releaseDir "scripts/export-village.py")
+    Copy-Item (Join-Path $repoRoot "docs/tactical-ai.md") (Join-Path $releaseDir "docs/tactical-ai.md")
     Copy-Item (Join-Path $repoRoot "docs/examples") (Join-Path $releaseDir "docs/examples") -Recurse -Force
     Copy-Item (Join-Path $repoRoot "README.md") (Join-Path $releaseDir "README.md") -Force
     Copy-Item (Join-Path $repoRoot "CHANGELOG.md") (Join-Path $releaseDir "CHANGELOG.md") -Force

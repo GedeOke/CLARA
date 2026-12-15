@@ -2,7 +2,7 @@ using OpenCvSharp;
 
 namespace Clara.Core.Intelligence;
 
-public record Recommendation(string Spell, int X, int Y, double Score, string Evidence);
+public record Recommendation(string Spell, int X, int Y, double Score, string Evidence, int? TrackId = null);
 public record TacticalState(Track[] Tracks, int[][] Clusters, Recommendation[] Recommendations);
 
 public sealed class SpatialMaps
@@ -78,6 +78,10 @@ public static class Dbscan
 
 public sealed class TacticalPipeline
 {
+    public static bool KnownBuilding(string label) => label is
+        "ad" or "airsweeper" or "bombtower" or "canon" or "clancastle" or "eagle" or "inferno" or
+        "kingpad" or "mortar" or "queenpad" or "rcpad" or "scattershot" or "th13" or "wardenpad" or "wizztower" or "xbow";
+
     private ByteTracker _tracker = new();
     private long? _last;
     public SpatialMaps Maps { get; private set; } = new();
@@ -97,7 +101,7 @@ public sealed class TacticalPipeline
         var tracks = _tracker.Update(detections.Where(d => d.Center is { X: >= 200 and <= 1110, Y: >= 105 and <= 570 })
             .ToArray());
         Maps.Update(tracks);
-        var stable = tracks.Where(t => t.StrongHits >= 2 && t.Item.Confidence >= .55).ToArray();
+        var stable = tracks.Where(t => KnownBuilding(t.Item.Label) && t.StrongHits >= 2 && t.Item.Confidence >= .55).ToArray();
         var groups = Dbscan.Group(stable);
         var clustered = groups.SelectMany(g => g).ToHashSet();
         var options = new List<Recommendation>();
@@ -113,7 +117,7 @@ public sealed class TacticalPipeline
                 double utility = quality * affinity;
                 if (utility >= .45)
                     options.Add(new Recommendation(name, p.X, p.Y, Math.Round(utility, 3),
-                        $"{t.Item.Label} #{t.Id}, confidence {t.Item.Confidence:F2}, consecutive {t.StrongHits}"));
+                        $"{t.Item.Label} #{t.Id}, confidence {t.Item.Confidence:F2}, consecutive {t.StrongHits}", t.Id));
             }
             if (t.Item.Label == "ad") Offer("Lightning", 1);
             if (t.Item.Label is "inferno" or "scattershot" or "eagle") Offer("Freeze", .95);

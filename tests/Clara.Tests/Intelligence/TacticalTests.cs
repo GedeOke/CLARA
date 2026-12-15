@@ -27,6 +27,42 @@ public class TacticalTests
             TacticalObserver.OrderFrames(["post1.png","raw100.png","raw80.png","raw09.png","000-HomeVillage.png"]));
     }
 
+    [Fact]
+    public void UnknownClassesCannotBecomeVillageTargets()
+    {
+        var ai = new TacticalPipeline();
+        var objects = new[] { Box(300,.95f,"car"),Box(330,.95f,"car"),Box(370,.95f,"car") };
+        ai.Observe(objects,0);
+        var state = ai.Observe(objects,100);
+        Assert.Empty(state.Recommendations);
+        Assert.Empty(SpellBar.Plan(state,[new SpellCard("Freeze",917,665,2)]));
+    }
+
+    [Fact]
+    public void TargetMustStillOverlapAndBeFresh()
+    {
+        var original = Box(320);
+        Assert.True(TacticalCombat.StillPresent(original,[Box(325)],600));
+        Assert.False(TacticalCombat.StillPresent(original,[Box(360)],600));
+        Assert.False(TacticalCombat.StillPresent(original,[Box(320,.2f)],600));
+        Assert.False(TacticalCombat.StillPresent(original,[Box(320,.9f,"inferno")],600));
+        Assert.False(TacticalCombat.StillPresent(original,[original],1801));
+    }
+
+    [Fact]
+    public void OnlyStockedSpellsAreSuggestedAndRageIsAdvisory()
+    {
+        var observer = new TacticalPipeline();
+        Detection[] buildings = [Box(300),Box(360),Box(420)];
+        observer.Observe(buildings,0);
+        var state = observer.Observe(buildings,200);
+        var options = SpellBar.Plan(state,[new SpellCard("Rage",1002,665,1)]);
+        var only = Assert.Single(options);
+        Assert.Equal("Rage", only.Spell);
+        Assert.Null(only.TrackId);
+        Assert.True(only.Score < .45);
+    }
+
     private static Detection Box(int x, float score = .8f, string label = "ad") =>
         new(label, new Rect(x, 300, 42, 42), score);
 

@@ -49,9 +49,11 @@ public sealed class Win32GpgDriver : IDeviceDriver
         "Antigravity", "Code", "devenv", "rider64", "brave", "chrome", "msedge", "firefox", "opera"
     };
 
-    public GameWindowInfo FindWindowOrThrow()
+    public GameWindowInfo FindWindowOrThrow() => FindWindowOrThrow(true);
+
+    private GameWindowInfo FindWindowOrThrow(bool restoreWindow)
     {
-        var info = TryFindWindow(_config.WindowTitle, _config.PreferredProcessName, out var visibleTitlesSample);
+        var info = TryFindWindow(_config.WindowTitle, _config.PreferredProcessName, out var visibleTitlesSample, restoreWindow);
         if (info is null)
         {
             var ex = new InvalidOperationException(
@@ -75,7 +77,8 @@ public sealed class Win32GpgDriver : IDeviceDriver
     public static GameWindowInfo? TryFindWindow(
         string titleSubstring,
         string? preferredProcessName,
-        out List<string> visibleTitlesSample)
+        out List<string> visibleTitlesSample,
+        bool restoreWindow = true)
     {
         var sample = new List<string>();
         visibleTitlesSample = sample;
@@ -123,6 +126,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
 
             if (Win32Native.IsIconic(hWnd))
             {
+                if (!restoreWindow) return true;
                 Win32Native.ShowWindow(hWnd, Win32Native.SwRestore);
                 ClaraLog.Info("Win32GpgDriver", "WindowRestoredFromMinimized", ("title", title), ("proc", procName));
             }
@@ -209,9 +213,12 @@ public sealed class Win32GpgDriver : IDeviceDriver
         }
     }
 
-    public unsafe Mat CaptureFrame()
+    public Mat CaptureFrame() => CaptureFrame(true);
+    public Mat CapturePassiveFrame() => CaptureFrame(false);
+
+    private unsafe Mat CaptureFrame(bool allowForeground)
     {
-        var window = FindWindowOrThrow();
+        var window = FindWindowOrThrow(allowForeground);
         var width = window.ClientScreenBounds.Width;
         var height = window.ClientScreenBounds.Height;
 
@@ -255,6 +262,8 @@ public sealed class Win32GpgDriver : IDeviceDriver
             var meanSum = mean.Val0 + mean.Val1 + mean.Val2;
             if (meanSum < 3.0)
             {
+                if (!allowForeground)
+                    throw new InvalidOperationException("Passive capture returned a black frame. Window focus was left unchanged.");
                 captureMethod = "BitBltFallback";
                 ForceForegroundWindow(window.Handle);
                 Win32Native.BitBlt(

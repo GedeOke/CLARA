@@ -31,7 +31,7 @@ public static class SpellBar
     {
         var plans = state.Recommendations.Where(r => cards.Any(c => c.Name == r.Spell)).ToList();
         // With no troop detector, Rage can only be a low-priority estimate near the observed perimeter.
-        var stable = state.Tracks.Where(t => t.StrongHits >= 2 && t.Item.Confidence >= .6f).ToArray();
+        var stable = state.Tracks.Where(t => TacticalPipeline.KnownBuilding(t.Item.Label) && t.StrongHits >= 2 && t.Item.Confidence >= .6f).ToArray();
         if (stable.Length >= 3)
         {
             var center = stable.Average(t => t.Item.Center.X);
@@ -58,7 +58,7 @@ public sealed class SpellCaster(IDeviceDriver driver)
     public async Task<bool> TryCastAsync(SpellCard card, Recommendation target, Func<Mat,SpellCard?> read,
         CancellationToken ct)
     {
-        if (card.Name != target.Spell || card.Count is <= 0 or > 12 ||
+        if (!double.IsFinite(target.Score) || target.Score < .45 || card.Name != target.Spell || card.Count is <= 0 or > 12 ||
             card.X is < 700 or > 1170 || card.Y is < 620 or > 710 ||
             target.X is < 240 or > 1040 || target.Y is < 130 or > 510 ||
             (_remaining.TryGetValue(card.Name,out int expected) && expected != card.Count))

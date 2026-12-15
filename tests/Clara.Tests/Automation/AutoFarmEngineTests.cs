@@ -912,9 +912,28 @@ public sealed class AutoFarmEngineTests : IDisposable
         var driver = new ScriptedFakeDriver();
         var caster = new SpellCaster(driver);
         var card = new SpellCard("Rage", 1002, 665, 1);
-        Assert.False(await caster.TryCastAsync(card, new Recommendation("Rage",500,300,.3,"test"),
+        Assert.False(await caster.TryCastAsync(card, new Recommendation("Rage",500,300,.8,"test"),
             _ => card,default));
         Assert.Single(driver.Taps);
+    }
+
+    [Fact]
+    public async Task SpellFallbackIsShadowOnly()
+    {
+        var driver = new ScriptedFakeDriver();
+        var card = new SpellCard("Rage",1002,665,1);
+        var fallback = new Recommendation("Rage",500,300,.3,"fallback");
+        Assert.False(await new SpellCaster(driver).TryCastAsync(card,fallback,_ => card,default));
+        Assert.Empty(driver.Taps);
+    }
+
+    [Fact]
+    public void TacticalClassifierPrioritizesDisconnectOverBattle()
+    {
+        using var detector = new ScreenDetector(_templatesDir,.82);
+        using var frame = BuildFrame((ScreenTemplateNames.SurrenderButton,100,560),
+            (ScreenTemplateNames.DisconnectPopup,560,320));
+        Assert.Equal(GameScreen.DisconnectPopup,TacticalObserver.Classify(frame,detector));
     }
 
     private BotConfig CreateTestConfig() => new()

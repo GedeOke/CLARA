@@ -13,15 +13,21 @@ public sealed class TacticalCombat(VillageDetector model, ScreenDetector screens
     private readonly SpellCaster _caster = new(driver);
     private bool _disabled;
 
+    public static bool StillPresent(Detection original, IReadOnlyList<Detection> latest, long ageMs) =>
+        ageMs is >= 0 and <= 1800 && latest.Any(d => d.Label == original.Label &&
+            d.Confidence >= .55f && Detection.IoU(original.Box,d.Box) >= .5 &&
+            d.Box.Contains(original.Center));
+
     public void Transition(GameScreen screen)
     {
         if (screen != GameScreen.ActiveCombat) _observer.Reset();
         if (screen is GameScreen.HomeVillage or GameScreen.EnemyBaseScout) _caster.Reset();
     }
 
-    public async Task ObserveAsync(Mat frame, CancellationToken ct)
+    public async Task ObserveAsync(Mat frame, CancellationToken ct, bool observeOnly = false)
     {
         if (_disabled) return;
+        long started = Environment.TickCount64;
         TacticalState state;
         SpellCard[] cards;
         try
@@ -39,15 +45,24 @@ public sealed class TacticalCombat(VillageDetector model, ScreenDetector screens
         var plans = SpellBar.Plan(state,cards);
         ClaraLog.Info("TacticalCombat","Observed",("objects",state.Tracks.Length),
             ("clusters",state.Clusters.Length),("plans",string.Join(", ", plans.Select(p => $"{p.Spell} {p.Score:F2}"))));
-        if (!castSpells) return;
+        if (!castSpells || observeOnly) return;
 
         foreach (var plan in plans)
         {
+            if (plan.Score < .45 || plan.TrackId == null || Environment.TickCount64 - started > 700) continue;
+            var original = state.Tracks.First(t => t.Id == plan.TrackId).Item;
             var card = cards.First(c => c.Name == plan.Spell);
             if (!_caster.Available(card) || plan.X is < 240 or > 1040 || plan.Y is < 130 or > 510) continue;
+            bool selecting = true;
             SpellCard? Read(Mat capture)
             {
-                if (TacticalObserver.Classify(capture,screens) != GameScreen.ActiveCombat) return null;
+                if (screens.Detect(capture).Screen != GameScreen.ActiveCombat) return null;
+                if (selecting)
+                {
+                    selecting = false;
+                    if (!StillPresent(original, model.Detect(capture), Environment.TickCount64 - started))
+                        return null;
+                }
                 var current = SpellBar.Read(capture,screens,digits).FirstOrDefault(c => c.Name == card.Name);
                 if (current != null || card.Count != 1) return current;
                 var slot = new Rect2D(card.X - 35,626,70,86);

@@ -37,6 +37,10 @@ public sealed class TacticalObserver(Func<Mat, IReadOnlyList<Detection>> detect)
         }
         if (scout || combat)
         {
+            if (Has(ScreenTemplateNames.DisconnectPopup, 0, 0, 1280, 720) ||
+                Has(ScreenTemplateNames.MaintenancePopup, 0, 0, 1280, 720) ||
+                Has(ScreenTemplateNames.UnderAttackPopup, 0, 0, 1280, 720))
+                return screens.Detect(frame).Screen;
             if (Has(ScreenTemplateNames.PickRewardBanner, 350, 55, 660, 270) ||
                 Has(ScreenTemplateNames.VictoryRewardBanner, 350, 55, 660, 270))
                 return GameScreen.PickRewardPopup;

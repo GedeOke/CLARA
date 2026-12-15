@@ -979,6 +979,7 @@ public sealed class AutoFarmEngine
         var reading = ReadEnemyLoot(frame);
         if (reading == null && !timedOut)
         {
+            if (_tactical != null) await _tactical.ObserveAsync(frame,ct,observeOnly:true);
             // Missing observations do not count as a stall. The wall clock still advances.
             await _driver.DelayAsync(CombatPollIntervalSeconds * 1000, ct);
             return new EngineStepReport(EngineStepOutcome.MonitoringCombat, detection.Screen,
