@@ -4,6 +4,47 @@ namespace Clara.Tests.Intelligence;
 
 public class TacticalTests
 {
+    private static Detection Box(int x, float score = .8f, string label = "ad") =>
+        new(label, new Rect(x, 300, 42, 42), score);
+
+    [Fact]
+    public void RawXUsesStrideAndRejectsInvalidValues()
+    {
+        var boxes = YoloDecoder.Decode([1, 2, 0, 0, .8f, .7f, 1, 1, float.NaN, 0, .8f, .75f],
+            ["tower"], new ImageTransform(416, 416, 416), true);
+        Assert.Equal(new Rect(4, 12, 8, 8), Assert.Single(boxes).Box);
+    }
+
+    [Fact]
+    public void LowScoresRecoverVisibleTracksButCannotStartNewOnes()
+    {
+        var tracker = new ByteTracker();
+        var first = Assert.Single(tracker.Update([Box(300)]));
+        var next = Assert.Single(tracker.Update([Box(305,.23f), Box(600,.2f)]));
+        Assert.Equal(first.Id, next.Id);
+        Assert.Empty(tracker.Update([]));
+        Assert.Empty(tracker.Update([Box(306,.2f)]));
+        Assert.Equal(first.Id, Assert.Single(tracker.Update([Box(307)])).Id);
+        Assert.NotEqual(first.Id, Assert.Single(tracker.Update([Box(307,.9f,"canon")])).Id);
+    }
+
+    [Fact]
+    public void DenseGroupsNeedPersistentEvidenceAndIgnoreOutliers()
+    {
+        var ai = new TacticalPipeline();
+        Detection[] items = [Box(300), Box(360), Box(420), Box(900), Box(600,.15f)];
+        Assert.Empty(ai.Observe(items,0).Recommendations);
+        var state = ai.Observe(items,200);
+        Assert.Single(state.Clusters);
+        Assert.Equal(3, state.Clusters[0].Length);
+        Assert.Equal(4, state.Tracks.Length);
+        Assert.Contains(state.Recommendations, r => r.Spell == "Lightning");
+        Assert.True(ai.Maps.Density.Max() > 0);
+        Assert.Empty(ai.Observe(items,5000).Recommendations);
+        Assert.Empty(ai.Observe([],5200).Tracks);
+        Assert.True(ai.Maps.Change.Max() > 0);
+    }
+
     [Fact]
     public void LetterboxAndClassAwareSuppression()
     {
