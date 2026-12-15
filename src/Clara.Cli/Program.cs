@@ -129,6 +129,9 @@ static CommandApp BuildCommandApp()
         cfg.AddCommand<TestOcrCommand>("test-ocr")
             .WithDescription("Run resource and builder OCR against a 1280x720 screenshot.");
 
+        cfg.AddCommand<AnalyzeCommand>("analyze")
+            .WithDescription("Replay or observe battle frames with local CPU inference and no game input.");
+
         cfg.AddCommand<SimulateCommand>("simulate")
             .WithDescription("Run an offline dry-run of the state machine, wall dump, and loot filter.");
 

@@ -1,9 +1,32 @@
 using Clara.Core.Intelligence;
+using Clara.Core.Vision;
 using OpenCvSharp;
 namespace Clara.Tests.Intelligence;
 
 public class TacticalTests
 {
+    [Fact]
+    public void ShadowNeverRunsOnPopupsAndResetsBetweenRaids()
+    {
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        int calls = 0;
+        var shadow = new TacticalObserver(_ => { calls++; return [Box(300), Box(360), Box(420)]; });
+        shadow.Analyze(frame, GameScreen.ActiveCombat, 0);
+        Assert.NotEmpty(shadow.Analyze(frame, GameScreen.ActiveCombat, 200).Recommendations);
+        Assert.Empty(shadow.Analyze(frame, GameScreen.PickRewardPopup, 400).Tracks);
+        Assert.Equal(2, calls);
+        Assert.Empty(shadow.Analyze(frame, GameScreen.ActiveCombat, 600).Recommendations);
+        Assert.Empty(shadow.Analyze(frame, GameScreen.EnemyBaseScout, 700).Recommendations);
+        Assert.Equal(0, Cv2.CountNonZero(frame.Reshape(1)));
+    }
+
+    [Fact]
+    public void ReplayOrdersNumericFramesAndSeparatesTheRawCaptureStream()
+    {
+        Assert.Equal(new[] { "raw09.png", "raw80.png", "raw100.png" },
+            TacticalObserver.OrderFrames(["post1.png","raw100.png","raw80.png","raw09.png","000-HomeVillage.png"]));
+    }
+
     private static Detection Box(int x, float score = .8f, string label = "ad") =>
         new(label, new Rect(x, 300, 42, 42), score);
 
