@@ -42,7 +42,7 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
 
     public Mat CaptureFrame()
     {
-        var phase = _stepIndex % 15;
+        var phase = _stepIndex % 16;
         _stepIndex++;
 
         return phase switch
@@ -57,10 +57,10 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
             6 => BuildHome("17 995 000", "5 100 000", "45 000", "1/5"),
             7 => BuildStamps((ScreenTemplateNames.FindMatchButton, 920, 485)),
             8 => BuildScout("220 000", "190 000", "700"),
-            9 => BuildScout("860 000", "790 000", "5 800"),
-            10 or 11 => BuildCombat("40 000", "30 000", "400"),
-            12 => BuildStamps((ScreenTemplateNames.ReturnHomeButton, 565, 608)),
-            13 => BuildHome("6 200 000", "5 900 000", "50 000", "2/5"),
+            9 or 10 => BuildScout("860 000", "790 000", "5 800"),
+            11 or 12 => BuildCombat("40 000", "30 000", "400"),
+            13 => BuildStamps((ScreenTemplateNames.ReturnHomeButton, 565, 608)),
+            14 => BuildHome("6 200 000", "5 900 000", "50 000", "2/5"),
             _ => BuildStamps(
                 (ScreenTemplateNames.BuilderMenuHeader, 520, 70),
                 (ScreenTemplateNames.UpgradeGoldButton, 620, 480))
@@ -130,6 +130,16 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
         return frame;
     }
 
+    public static void StampDeployment(Mat frame, Rect2D slot)
+    {
+        Point[] boundary = [new(680, 40), new(1080, 340), new(680, 640), new(280, 340)];
+        Cv2.Polylines(frame, new[] { boundary }, true, new Scalar(38, 69, 173), 1);
+        Cv2.Rectangle(frame, new Rect(slot.X, slot.Y, slot.Width, slot.Height), new Scalar(200, 110, 20), -1);
+        Cv2.Line(frame, new Point(slot.X + 47, slot.Y + 6), new Point(slot.X + 54, slot.Y + 14), Scalar.White, 2);
+        Cv2.Line(frame, new Point(slot.X + 54, slot.Y + 6), new Point(slot.X + 47, slot.Y + 14), Scalar.White, 2);
+        Cv2.PutText(frame, "1", new Point(slot.X + 57, slot.Y + 15), HersheyFonts.HersheySimplex, 0.5, Scalar.White, 1);
+    }
+
     private Mat BuildScout(string gold, string elixir, string dark)
     {
         var frame = BuildStamps(
@@ -138,6 +148,7 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
         StampLabel(frame, _rois.EnemyGold, gold);
         StampLabel(frame, _rois.EnemyElixir, elixir);
         StampLabel(frame, _rois.EnemyDarkElixir, dark);
+        StampDeployment(frame, _rois.ArmyBarFirstSlot);
         return frame;
     }
 

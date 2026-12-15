@@ -752,7 +752,16 @@ public sealed class AutoFarmEngine
         _combatStartedAt = now;
         _raidLootCredited = false;
 
-        await DeployFarmingArmyAsync(frame, ct);
+        if (!await DeployFarmingArmyAsync(ct))
+        {
+            _activeRaidInitialLoot = null;
+            _lastValidLoot = null;
+            using var current = _driver.CaptureFrame();
+            if (_detector.Detect(current).Screen == GameScreen.EnemyBaseScout)
+                await TapInsideAsync(_config.Rois.EndBattleButton, ct);
+            return new EngineStepReport(EngineStepOutcome.AbortedMatchmaking, detection.Screen,
+                "No verified deployment boundary or troop count. Stopping before another search.", true);
+        }
         Stats.RaidsStarted++;
 
         return new EngineStepReport(
@@ -761,132 +770,122 @@ public sealed class AutoFarmEngine
             decision.Reason);
     }
 
-    private async Task DeployFarmingArmyAsync(Mat scoutFrame, CancellationToken ct)
+    private int? ReadTroopCount(Mat frame, Rect2D slot)
+    {
+        if (IsArmySlotGreyedOut(frame, slot)) return 0;
+        return DeploymentVision.ReadCard(frame, slot, _digitReader, _detector);
+    }
+
+    private IReadOnlyList<Point2D> PlanDrops(IReadOnlyList<Point2D> points, int count, HashSet<Point2D> used)
+    {
+        if (used.Count == points.Count) used.Clear();
+        var available = points.Where(p => !used.Contains(p)).ToList();
+        if (count == 1 && used.Count > 0)
+        {
+            var farthest = available.MaxBy(p => used.Min(q =>
+                (p.X - q.X) * (p.X - q.X) + (p.Y - q.Y) * (p.Y - q.Y)));
+            used.Add(farthest);
+            return [farthest];
+        }
+        var result = new List<Point2D>(count);
+        var groups = _config.Combat.Strategy == CombatStrategy.FourSideSpam
+            ? available.GroupBy(p => (p.X < 680, p.Y < 360)).Select(group => group.ToList()).ToArray()
+            : [available];
+
+        // Spread the batch over the remaining perimeter. Rotate between flanks if one is short.
+        while (result.Count < count && used.Count < points.Count)
+        {
+            var share = (int)Math.Ceiling((double)(count - result.Count) / groups.Length);
+            foreach (var group in groups)
+            {
+                var take = Math.Min(group.Count, Math.Min(share, count - result.Count));
+                for (var i = 0; i < take; i++)
+                {
+                    var point = group[(2 * i + 1) * group.Count / (2 * take)];
+                    used.Add(point);
+                    result.Add(point);
+                }
+                group.RemoveAll(used.Contains);
+            }
+        }
+        return result;
+    }
+
+    private async Task<bool> DeployFarmingArmyAsync(CancellationToken ct)
     {
         await _driver.ZoomOutAsync(ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(350, 500), ct);
+        using var frame = _driver.CaptureFrame();
+        if (_detector.Detect(frame).Screen != GameScreen.EnemyBaseScout) return false;
+        var points = DeploymentVision.OutsideBoundary(frame);
+        if (points.Count == 0) return false;
 
-        // Capture a fresh post-zoom frame on live gameplay so fading cloud haze does not falsely grey out hero/troop slots.
-        Mat? postZoomFrame = null;
-        try
+        var slotCount = Math.Clamp(_config.Combat.TroopSlotCount, 1, 10);
+        var waveLimit = Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4);
+        var batchLimit = Math.Clamp(_config.Combat.DropsPerRound, 1, points.Count);
+        var used = new HashSet<Point2D>();
+        int sent = 0;
+        for (int slotIndex = 0; slotIndex < slotCount; slotIndex++)
         {
-            var useVisualSlotCheck = HasColoredArmyBar(scoutFrame, _config.Rois, Math.Max(1, _config.Combat.TroopSlotCount) + 4);
-            var deployFrame = scoutFrame;
-            if (useVisualSlotCheck)
-            {
-                postZoomFrame = _driver.CaptureFrame();
-                deployFrame = postZoomFrame;
-            }
+            var slot = GetArmySlotRect(slotIndex);
+            var remaining = ReadTroopCount(frame, slot);
+            if (remaining is not > 0) continue;
 
-            var dropPoints = _config.Combat.Strategy == CombatStrategy.FourSideSpam
-                ? _humanizer.GenerateFourSideSpamPoints(Math.Max(1, _config.Combat.DropsPerRound / 4))
-                : _humanizer.GenerateIsometricRingPoints(_config.Combat.DropsPerRound);
-
-            var slotCount = Math.Max(1, _config.Combat.TroopSlotCount);
-            var activeTroopSlots = new List<int>(slotCount);
-            for (var slotIndex = 0; slotIndex < slotCount; slotIndex++)
+            await _driver.TapAsync(slot.Center, ct);
+            await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
+            for (var wave = 0; wave < waveLimit; wave++)
             {
-                var slotRect = GetArmySlotRect(slotIndex);
-                if (useVisualSlotCheck && IsArmySlotGreyedOut(deployFrame, slotRect))
+                var batch = PlanDrops(points, Math.Min(remaining.Value, batchLimit), used);
+                var count = batch.Count;
+                ClaraLog.Info("Combat", "DeploymentBatch", ("slot", slotIndex), ("available", remaining.Value),
+                    ("drops", count), ("safePoints", points.Count));
+                foreach (var point in batch)
                 {
-                    ClaraLog.Debug("Combat", "SkippedEmptyArmySlot", ("slot", slotIndex));
+                    await _driver.TapAsync(point, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
+                }
+                sent += count;
+                if (remaining == 1 || wave + 1 == waveLimit || used.Count == points.Count) break;
+
+                await _driver.DelayAsync(_humanizer.NextDelayMs(160, 220), ct);
+                using var feedback = _driver.CaptureFrame();
+                if (_detector.Detect(feedback).Screen is not (GameScreen.EnemyBaseScout or GameScreen.ActiveCombat))
+                    return true;
+                feedback.CopyTo(frame);
+                var next = ReadTroopCount(frame, slot);
+                // An unchanged, increasing or impossible reading cannot authorize another batch.
+                if (next is not > 0 || next >= remaining || next < remaining - count) break;
+                remaining = next;
+            }
+        }
+
+        if (sent == 0) return false;
+        if (_config.Combat.DeployHeroes)
+        {
+            var deployed = new List<Rect2D>();
+            for (var i = 0; i < 4; i++)
+            {
+                var hero = GetArmySlotRect(slotCount + i);
+                if (IsArmySlotGreyedOut(frame, hero) || DeploymentVision.Count(frame, hero, _digitReader).HasValue)
                     continue;
-                }
-
-                activeTroopSlots.Add(slotIndex);
+                await _driver.TapAsync(hero.Center, ct);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(70, 130), ct);
+                await _driver.TapAsync(PlanDrops(points, 1, used)[0], ct);
+                deployed.Add(hero);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(80, 150), ct);
             }
 
-            if (activeTroopSlots.Count == 0)
+            if (_config.Combat.TriggerHeroAbilities && deployed.Count > 0)
             {
-                activeTroopSlots.Add(0);
-            }
-
-            // Distribute all 360-degree ring points evenly across ONLY active troop slots so empty slots never leave half the map unused.
-            var dropsPerSlot = Math.Max(1, dropPoints.Count / activeTroopSlots.Count);
-            var maxWaves = useVisualSlotCheck ? Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4) : 1;
-
-            for (var activeIdx = 0; activeIdx < activeTroopSlots.Count; activeIdx++)
-            {
-                var slotIndex = activeTroopSlots[activeIdx];
-                var slotRect = GetArmySlotRect(slotIndex);
-
-                await TapInsideAsync(slotRect, ct);
-                await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
-
-                var startIdx = activeIdx * dropsPerSlot;
-                var endIdx = activeIdx == activeTroopSlots.Count - 1
-                    ? dropPoints.Count
-                    : Math.Min(dropPoints.Count, startIdx + dropsPerSlot);
-
-                for (var wave = 0; wave < maxWaves; wave++)
+                await _driver.DelayAsync(_humanizer.NextDelayMs(2200, 3200), ct);
+                foreach (var hero in deployed)
                 {
-                    if (wave > 0)
-                    {
-                        await TapInsideAsync(slotRect, ct);
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(70, 120), ct);
-                    }
-
-                    var waveStart = wave == 0 ? startIdx : 0;
-                    var waveEnd = wave == 0 ? endIdx : dropPoints.Count;
-
-                    for (var i = waveStart; i < waveEnd; i++)
-                    {
-                        var safePoint = AdjustPointOutsideRedZone(deployFrame, dropPoints[i]);
-                        await _driver.TapAsync(safePoint, ct);
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
-                    }
-
-                    if (!useVisualSlotCheck)
-                    {
-                        break;
-                    }
-
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(120, 200), ct);
-                    using var checkFrame = _driver.CaptureFrame();
-                    if (IsArmySlotGreyedOut(checkFrame, slotRect))
-                    {
-                        ClaraLog.Info("Combat", "TroopSlotExhausted", ("slot", slotIndex), ("waves", wave + 1));
-                        break;
-                    }
-                }
-            }
-
-            if (_config.Combat.DeployHeroes && dropPoints.Count > 0)
-            {
-                var deployedHeroSlots = new List<Rect2D>(4);
-                for (var heroOffset = 0; heroOffset < 4; heroOffset++)
-                {
-                    var heroSlot = GetArmySlotRect(slotCount + heroOffset);
-                    if (useVisualSlotCheck && IsArmySlotGreyedOut(deployFrame, heroSlot))
-                    {
-                        continue;
-                    }
-
-                    await TapInsideAsync(heroSlot, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(70, 130), ct);
-                    var safeHeroPoint = AdjustPointOutsideRedZone(deployFrame, dropPoints[heroOffset % dropPoints.Count]);
-                    await _driver.TapAsync(safeHeroPoint, ct);
-                    deployedHeroSlots.Add(heroSlot);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(80, 150), ct);
-                }
-
-                if (_config.Combat.TriggerHeroAbilities && useVisualSlotCheck && deployedHeroSlots.Count > 0)
-                {
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(2200, 3200), ct);
-                    foreach (var heroSlot in deployedHeroSlots)
-                    {
-                        await TapInsideAsync(heroSlot, ct);
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(120, 220), ct);
-                    }
-
-                    ClaraLog.Info("Combat", "HeroAbilitiesTriggered", ("count", deployedHeroSlots.Count));
+                    await _driver.TapAsync(hero.Center, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(120, 220), ct);
                 }
             }
         }
-        finally
-        {
-            postZoomFrame?.Dispose();
-        }
+        return true;
     }
 
     // Detects desaturated greyscale troop/siege/hero cards (x0 / empty) on the battle army bar.
@@ -917,96 +916,6 @@ public sealed class AutoFarmEngine
         }
 
         return samples > 0 && (chromaSum / samples) < 15.0;
-    }
-
-    public static bool HasColoredArmyBar(Mat frame, RoiLayoutConfig rois, int slotsToCheck)
-    {
-        if (frame.Empty())
-        {
-            return false;
-        }
-
-        for (var i = 0; i < slotsToCheck; i++)
-        {
-            var x = Math.Clamp(rois.ArmyBarFirstSlot.X + (i * rois.ArmySlotStepX), 0, Math.Max(0, frame.Cols - rois.ArmyBarFirstSlot.Width));
-            var slot = rois.ArmyBarFirstSlot with { X = x };
-            if (IsArmySlotGreyedOut(frame, slot))
-            {
-                continue;
-            }
-
-            // Require actual portrait contrast (not a flat synthetic test background) before enabling visual wave polling.
-            var x0 = Math.Clamp(slot.X + 4, 0, frame.Cols - 1);
-            var y0 = Math.Clamp(slot.Y + 4, 0, frame.Rows - 1);
-            var x1 = Math.Clamp(slot.Right - 4, x0 + 1, frame.Cols);
-            var y1 = Math.Clamp(slot.Bottom - 4, y0 + 1, frame.Rows);
-
-            var minLum = 255;
-            var maxLum = 0;
-            for (var y = y0; y < y1; y += 3)
-            {
-                for (var xPx = x0; xPx < x1; xPx += 3)
-                {
-                    var p = frame.At<Vec3b>(y, xPx);
-                    var lum = (p.Item0 + p.Item1 + p.Item2) / 3;
-                    if (lum < minLum) minLum = lum;
-                    if (lum > maxLum) maxLum = lum;
-                }
-            }
-
-            if (maxLum - minLum >= 40)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    // Shifts a candidate drop point outward away from the map center when red no-deploy line pixels are detected nearby.
-    public static Point2D AdjustPointOutsideRedZone(Mat frame, Point2D point)
-    {
-        if (frame.Empty() || frame.Cols < 200 || frame.Rows < 200)
-        {
-            return point;
-        }
-
-        var x0 = Math.Clamp(point.X - 10, 0, frame.Cols - 1);
-        var y0 = Math.Clamp(point.Y - 10, 0, frame.Rows - 1);
-        var x1 = Math.Clamp(point.X + 10, x0 + 1, frame.Cols);
-        var y1 = Math.Clamp(point.Y + 10, y0 + 1, frame.Rows);
-
-        var redPixels = 0;
-        for (var y = y0; y < y1; y += 2)
-        {
-            for (var x = x0; x < x1; x += 2)
-            {
-                var p = frame.At<Vec3b>(y, x);
-                if (p.Item2 > 150 && p.Item2 > p.Item1 * 1.45 && p.Item2 > p.Item0 * 1.45)
-                {
-                    redPixels++;
-                }
-            }
-        }
-
-        if (redPixels < 6)
-        {
-            return point;
-        }
-
-        const double centerX = 680.0;
-        const double centerY = 330.0;
-        var dx = point.X - centerX;
-        var dy = point.Y - centerY;
-        var len = Math.Sqrt((dx * dx) + (dy * dy));
-        if (len < 1.0)
-        {
-            return point;
-        }
-
-        var pushedX = Math.Clamp((int)Math.Round(point.X + (dx / len * 30.0)), 95, 1245);
-        var pushedY = Math.Clamp((int)Math.Round(point.Y + (dy / len * 30.0)), 68, 588);
-        return new Point2D(pushedX, pushedY);
     }
 
     private async Task<EngineStepReport> HandleActiveCombatAsync(

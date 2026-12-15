@@ -167,12 +167,25 @@ public class InspectCommand : Command<InspectSettings>
         if (image.Empty()) throw new InvalidDataException("Unreadable image.");
         using var reader = new CocDigitReader(settings.Digits ?? ClaraRuntime.ResolvePath("assets/digits"));
         if (settings.Crop) return VillageCommands.Print(reader.Inspect(image));
-        if (image.Width * 9 != image.Height * 16)
-            throw new InvalidDataException("Expected a 16:9 game screenshot or use --crop for one counter.");
-        using var frame = new Mat();
-        Cv2.Resize(image, frame, new Size(1280,720));
         var layout = new RoiLayoutConfig();
         using var detector = new ScreenDetector(ClaraRuntime.ResolvePath("assets/templates"));
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, Scalar.Black);
+        if (image.Width * 9 == image.Height * 16)
+            Cv2.Resize(image, frame, frame.Size());
+        else if (detector.TryFindTemplate(image, ScreenTemplateNames.EndBattleButton, out var anchor) &&
+                 detector.TryFindTemplate(image, ScreenTemplateNames.NextBaseButton, out var next) &&
+                 Math.Abs(next.Bounds.X - anchor.Bounds.X - 1024) <= 16)
+        {
+            // Cropped scouts can omit the Google Play Games title bar and sidebar.
+            var offset = new Point(98 - anchor.Bounds.X, 564 - anchor.Bounds.Y);
+            if (offset.X is < 0 or > 100 || offset.Y is < 0 or > 65)
+                throw new InvalidDataException("Unsupported scout crop.");
+            using var src = new Mat(image, new Rect(0, 0, Math.Min(image.Width, frame.Width - offset.X),
+                Math.Min(image.Height, frame.Height - offset.Y)));
+            using var dst = new Mat(frame, new Rect(offset, src.Size()));
+            src.CopyTo(dst);
+        }
+        else throw new InvalidDataException("Expected a 16:9 screenshot, a scout with both buttons or --crop.");
         var screen = detector.Detect(frame).Screen;
         object Read(Rect2D area, bool enemy = false, bool tinted = false)
         {
@@ -190,7 +203,14 @@ public class InspectCommand : Command<InspectSettings>
                 dark = Read(layout.EnemyDarkElixir, true)
             }
             : null;
-        return VillageCommands.Print(new { reader = "glyph-iou-v3", enemyLoot, builders, screen = screen.ToString(), gold = Read(layout.VillageGold),
+        var deployment = screen == GameScreen.EnemyBaseScout ? new
+        {
+            candidateDrops = DeploymentVision.OutsideBoundary(frame),
+            cardCounts = Enumerable.Range(0, 10).Select(i => DeploymentVision.ReadCard(frame,
+                layout.ArmyBarFirstSlot with { X = layout.ArmyBarFirstSlot.X + i * layout.ArmySlotStepX },
+                reader, detector)).ToArray()
+        } : null;
+        return VillageCommands.Print(new { reader = "glyph-iou-v3", deployment, enemyLoot, builders, screen = screen.ToString(), gold = Read(layout.VillageGold),
             elixir = Read(layout.VillageElixir), dark = Read(layout.VillageDarkElixir) });
     }
 }

@@ -85,7 +85,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         fakeDriver.EnqueueFrame(BuildEnemyScoutFrame(gold: "180 000", elixir: "210 000", dark: "400"));
 
         // 7. Second Enemy Scout is loaded (900k / 850k / 6200) -> engine zooms out & deploys 12 ring drops.
-        fakeDriver.EnqueueFrame(BuildEnemyScoutFrame(gold: "900 000", elixir: "850 000", dark: "6 200"));
+        for (int i = 0; i < 2; i++) fakeDriver.EnqueueFrame(BuildEnemyScoutFrame("900 000", "850 000", "6 200"));
 
         // 8. Active Combat with collectors drained to 20k/10k and stalled across two checks -> engine surrenders early.
         fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "20 000", elixir: "10 000", dark: "200"));
@@ -119,7 +119,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(1, engine.Stats.RaidsStarted);
         Assert.Equal(1, engine.Stats.RaidsCompleted);
         Assert.Equal(1, fakeDriver.ZoomOutCalls);
-        Assert.True(fakeDriver.Taps.Count >= 18);
+        Assert.Single(fakeDriver.Taps, config.Rois.ArmyBarFirstSlot.Contains);
         Assert.Equal(880_000, engine.Stats.TotalGoldLooted);
         Assert.Equal(840_000, engine.Stats.TotalElixirLooted);
     }
@@ -400,22 +400,6 @@ public sealed class AutoFarmEngineTests : IDisposable
     }
 
     [Fact]
-    public void AdjustPointOutsideRedZone_PushesPointOutwardWhenRedBoundaryDetected()
-    {
-        using var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(50, 140, 60));
-        var candidate = new Point2D(900, 220);
-
-        // Clean green grass -> point unchanged.
-        Assert.Equal(candidate, AutoFarmEngine.AdjustPointOutsideRedZone(frame, candidate));
-
-        // Paint bright red no-deploy boundary over candidate -> pushed outward (larger X, smaller Y).
-        Cv2.Rectangle(frame, new Rect(890, 210, 20, 20), new Scalar(40, 40, 235), -1);
-        var adjusted = AutoFarmEngine.AdjustPointOutsideRedZone(frame, candidate);
-        Assert.True(adjusted.X > candidate.X);
-        Assert.True(adjusted.Y < candidate.Y);
-    }
-
-    [Fact]
     public void IsButtonCostUnaffordableRed_RejectsRedCostPixelsAndAllowsWhiteCostPixels()
     {
         using var frame = new Mat(720, 1280, MatType.CV_8UC3, new Scalar(50, 50, 50));
@@ -496,6 +480,8 @@ public sealed class AutoFarmEngineTests : IDisposable
             Cv2.Rectangle(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height), Scalar.Black, -1);
             driver.EnqueueFrame(frame);
         }
+        if (expected == EngineStepOutcome.DeployedArmy)
+            driver.EnqueueFrame(BuildEnemyScoutFrame("900 000", elixir, "400"));
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
         using var reader = new CocDigitReader();
         var engine = new AutoFarmEngine(config, driver, detector, reader,
@@ -567,7 +553,7 @@ public sealed class AutoFarmEngineTests : IDisposable
     {
         var config = CreateTestConfig();
         var driver = new ScriptedFakeDriver();
-        driver.EnqueueFrame(BuildEnemyScoutFrame("900 000", "850 000", "6 200"));
+        for (int i = 0; i < 2; i++) driver.EnqueueFrame(BuildEnemyScoutFrame("900 000", "850 000", "6 200"));
         driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.EndBattleButton, 100, 560)));
         driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.ReturnHomeButton, 565, 608)));
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
@@ -644,6 +630,134 @@ public sealed class AutoFarmEngineTests : IDisposable
         driver.EnqueueFrame(after);
     }
 
+    private Mat DeploymentFrame(string badge, bool boundary)
+    {
+        var frame = BuildFrame((ScreenTemplateNames.NextBaseButton, 1120, 515));
+        var rois = new RoiLayoutConfig();
+        foreach (var (resource, roi) in new[] { ("gold", rois.EnemyGold), ("elixir", rois.EnemyElixir), ("dark", rois.EnemyDarkElixir) })
+        {
+            using var actual = Cv2.ImRead(Path.Combine(AppContext.BaseDirectory,
+                $"../../../../../tests/Clara.Tests/Vision/Fixtures/enemy-{resource}.png"));
+            using var dest = new Mat(frame, new Rect(roi.X, roi.Y, actual.Width, actual.Height));
+            actual.CopyTo(dest);
+        }
+        var slot = rois.ArmyBarFirstSlot;
+        Cv2.Rectangle(frame, new Rect(slot.X, slot.Y, slot.Width, slot.Height), new Scalar(220, 120, 40), -1);
+        using var crop = Cv2.ImRead(Path.Combine(AppContext.BaseDirectory,
+            $"../../../../../tests/Clara.Tests/Vision/Fixtures/count-{badge}.png"));
+        using var target = new Mat(frame, new Rect(slot.X, slot.Y - 8, crop.Width, crop.Height));
+        crop.CopyTo(target);
+        if (boundary)
+        {
+            Point[] diamond = [new(680, 40), new(1080, 340), new(680, 640), new(280, 340)];
+            Cv2.Polylines(frame, new[] { diamond }, true, new Scalar(38, 69, 173), 1);
+        }
+        return frame;
+    }
+
+    [Theory]
+    [InlineData("ten", true, 10)]
+    [InlineData("live", true, 10)]
+    [InlineData("two", true, 2)]
+    [InlineData("empty", true, 0)]
+    [InlineData("ten", false, 0)]
+    public async Task DeploymentUsesCardBudgetAndStaysOutsideThinBoundary(string badge, bool boundary, int count)
+    {
+        var config = CreateTestConfig() with { Combat = new CombatConfig { TroopSlotCount = 1, DeployHeroes = false } };
+        var driver = new ScriptedFakeDriver();
+        for (var i = 0; i < 5; i++) driver.EnqueueFrame(DeploymentFrame(badge, boundary));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/digits")));
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+        var step = await engine.RunStepAsync();
+        var slot = config.Rois.ArmyBarFirstSlot;
+        var drops = driver.Taps.Where(p => !slot.Contains(p) && !config.Rois.EndBattleButton.Contains(p)).ToArray();
+        Assert.Equal(count == 0, step.StopRun);
+        Assert.Equal(count, drops.Length);
+        Assert.Equal(count > 0 ? 1 : 0, driver.Taps.Count(slot.Contains));
+        Assert.Equal(count > 0 ? 1 : 0, engine.Stats.RaidsStarted);
+        Assert.All(drops, p => Assert.True(Math.Abs(p.X - 680) * 0.75 + Math.Abs(p.Y - 340) > 310));
+        Assert.Equal(count, drops.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task DeploymentRetriesOnlyTheRemainingUnitsWithoutReselecting()
+    {
+        var config = CreateTestConfig() with { Combat = new CombatConfig { TroopSlotCount = 1, DeployHeroes = false } };
+        var driver = new ScriptedFakeDriver();
+        foreach (var name in new[] { "live", "live", "two", "empty" })
+            driver.EnqueueFrame(DeploymentFrame(name, true));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/digits")));
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+        Assert.Equal(EngineStepOutcome.DeployedArmy, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(13, driver.Taps.Count);
+        Assert.Equal(13, driver.Taps.Distinct().Count());
+        Assert.Single(driver.Taps, config.Rois.ArmyBarFirstSlot.Contains);
+    }
+
+    [Fact]
+    public async Task EachTroopCardGetsItsOwnCountAndOneSelection()
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        var first = config.Rois.ArmyBarFirstSlot;
+        var second = first with { X = first.X + config.Rois.ArmySlotStepX };
+        foreach (var name in new[] { "ten", "ten", "empty", "empty" })
+        {
+            var frame = DeploymentFrame(name, true);
+            using var sample = DeploymentFrame("two", true);
+            using var source = new Mat(sample, new Rect(first.X, first.Y - 8, first.Width, first.Height + 8));
+            using var target = new Mat(frame, new Rect(second.X + 16, second.Y - 8, second.Width, second.Height + 8));
+            source.CopyTo(target);
+            driver.EnqueueFrame(frame);
+        }
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/digits")));
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+        Assert.Equal(EngineStepOutcome.DeployedArmy, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(14, driver.Taps.Count);
+        Assert.Equal(first.Center, driver.Taps[0]);
+        Assert.Equal(second.Center, driver.Taps[11]);
+        Assert.Equal(14, driver.Taps.Distinct().Count());
+    }
+
+    [Fact]
+    public void BoundaryRejectsScatteredRedDecorations()
+    {
+        using var frame = DeploymentFrame("ten", false);
+        foreach (var x in new[] { 260, 350, 425, 815, 1010, 1150 })
+            Cv2.Circle(frame, new Point(x, 300), 12, new Scalar(25, 40, 190), -1);
+        Assert.Empty(DeploymentVision.OutsideBoundary(frame));
+    }
+
+    [Fact]
+    public void FaintOuterLineTakesPriorityOverBrightInteriorEdges()
+    {
+        using var frame = DeploymentFrame("ten", false);
+        Point[] inner = [new(680, 130), new(960, 340), new(680, 550), new(400, 340)];
+        Point[] outer = [new(680, 10), new(1120, 340), new(680, 670), new(240, 340)];
+        Cv2.Polylines(frame, new[] { inner }, true, new Scalar(20, 30, 210), 1);
+        Cv2.Polylines(frame, new[] { outer }, true, new Scalar(39, 130, 155), 1);
+        var points = DeploymentVision.OutsideBoundary(frame);
+        Assert.NotEmpty(points);
+        Assert.All(points, p => Assert.True(Math.Abs(p.X - 680) * 0.75 + Math.Abs(p.Y - 340) > 340));
+    }
+
+    [Fact]
+    public void BrightContinuousRedBoundaryIsStillBlocked()
+    {
+        using var frame = DeploymentFrame("ten", false);
+        Point[] boundary = [new(680, 40), new(1080, 340), new(680, 640), new(280, 340)];
+        Cv2.Polylines(frame, new[] { boundary }, true, new Scalar(10, 20, 255), 2);
+        var points = DeploymentVision.OutsideBoundary(frame);
+        Assert.NotEmpty(points);
+        Assert.All(points, p => Assert.True(Math.Abs(p.X - 680) * 0.75 + Math.Abs(p.Y - 340) > 310));
+    }
+
     private BotConfig CreateTestConfig() => new()
     {
         TemplatesDirectory = _templatesDir,
@@ -692,6 +806,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         StampLabel(frame, rois.EnemyGold, gold);
         StampLabel(frame, rois.EnemyElixir, elixir);
         StampLabel(frame, rois.EnemyDarkElixir, dark);
+        SimulatedDeviceDriver.StampDeployment(frame, rois.ArmyBarFirstSlot);
         return frame;
     }
 

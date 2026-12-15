@@ -110,6 +110,10 @@ The supported [public export sample](https://gist.github.com/FireSquid6/17d56e08
 
 Inspection reads a 16:9 game screenshot using default regions or a pre-cropped counter. Home Village readings stay separate from `enemyLoot`, which is populated only on recognized scout and combat screens. The bundled digit bank loads by default. Optional normalized masks such as `3.hud.png` supplement the original digit templates. Scores measure glyph overlap. Confirm candidates manually. Neither a screenshot nor an inventory automatically fills current balances or builder availability.
 
+On a scout, `clara inspect --image <path>` reports `deployment.cardCounts` for the first ten card positions and candidate drop points in 1280 × 720 coordinates. The reader also accepts native-size scout crops with the End Battle and Next buttons visible. A null count means no reliable multiplier or supported siege template. Hero cards normally have no multiplier. Only configured troop slots are considered for troop drops.
+
+After zooming out, Clara looks for diagonal red boundary segments on both sides of the base and chooses points outside their outer envelope. If the outline or all troop counts are missing, it stops the search. A card is selected once. A follow-up batch requires a smaller positive count consistent with the previous batch. Unknown or unchanged counts do not authorize more taps on that card. Hero ability activation is separate.
+
 Smart Wall Upgrade uses the English 1280 × 720 layout. It compares the price in the Builder list with the confirmation dialog and requires a matching wall title, Confirm label and Gold or Elixir icon. A missing or conflicting payment signal stops the run. After a tap, Clara counts a wall only when the selected balance drops by the quoted price and the other balance stays unchanged. If verification fails, check the village before restarting. The payment may already have gone through.
 
 Enemy digit variants live under `assets/digits/enemy`. Each digit PNG contains a horizontal strip of 20 by 28 binary samples. Keep these assets with the executable. After three scout checks, Clara can attack when visible loot alone meets the filter. If two counters are readable and at least one is positive but the target is unconfirmed, Clara can skip it within the configured Next budget. Otherwise unresolved partial or missing loot triggers End Battle and stops the CLI with exit code 3. Three missing village readings or three combat checks without deployment context also stop the run. After deployment, unreadable frames do not advance the stall counter. The configured battle deadline still applies. Session loot estimates use the last readable counters and may undercount later gains. Check the battle summary for the actual payout.
@@ -208,6 +212,9 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `economy.reserveBuilderForWalls` | `true` | Keeps 1 free builder dedicated to wall upgrades; building upgrades require `FreeBuilders >= 2`. |
 | `economy.minimumReserveGold` | `1000000` | Gold floor never spent on upgrades so matchmaking `Next` fees stay funded. |
 | `combat.strategy` | `"CollectorRing"` | `CollectorRing` distributes drops around the isometric diamond perimeter; `FourSideSpam` groups drops per flank. |
+| `combat.troopSlotCount` | `2` | Troop and siege slots before heroes. Match this to the army layout. |
+| `combat.dropsPerRound` | `24` | Upper limit per batch, also capped by the visible count and available points. |
+| `combat.maxDeployWaves` | `3` | Maximum batches per card, including the first. |
 | `combat.earlyEndBattleIdleSeconds` | `10` | Seconds of unchanged enemy loot before CLARA surrenders early to maximize loot per hour. |
 | `session.minActiveMinutes` / `maxActiveMinutes` | `42` / `68` | Randomized active farming window duration before entering a cooldown break. |
 | `session.minBreakMinutes` / `maxBreakMinutes` | `15` / `28` | Randomized break window duration between active farming sessions. |
