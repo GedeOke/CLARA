@@ -21,7 +21,8 @@ public enum GameScreen
     HomeVillage,
     RewardChest,
     StarBonusPopup,
-    ChestResult
+    ChestResult,
+    WallUpgradePopup
 }
 
 public static class ScreenTemplateNames
@@ -172,6 +173,13 @@ public sealed class ScreenDetector : IDisposable
         {
             return new ScreenDetectionResult(GameScreen.Unknown, 0.0, default);
         }
+
+        // A stale wall modal still shows the village attack button. Only expose the close target.
+        if (TryFindTemplate(frame, ScreenTemplateNames.WallTitle, out var wall, new Rect2D(350,68,420,47)) &&
+            TryFindTemplate(frame, ScreenTemplateNames.WallConfirm, out _, new Rect2D(850,580,160,60)) &&
+            TryFindTemplate(frame, "wall_close.png", out var close, new Rect2D(1080,50,130,90)))
+            return new ScreenDetectionResult(GameScreen.WallUpgradePopup,
+                Math.Min(wall.Confidence,close.Confidence),close.Bounds);
 
         // The village attack button remains visible underneath the Star Bonus dialog.
         if (TryFindTemplate(frame, ScreenTemplateNames.StarBonus, out var title, new Rect2D(390, 110, 580, 150)) &&

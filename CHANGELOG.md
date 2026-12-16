@@ -4,6 +4,11 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.2] - 2026-12-16
+
+### Fixed
+- [Hotfix] fix builder slash detection, partial HUD farming and bonus loot OCR
+
 ## [1.10.1] - 2026-12-15
 
 ### Fixed

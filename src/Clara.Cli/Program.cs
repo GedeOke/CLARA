@@ -732,7 +732,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 : $"[green]Active ({session.RemainingInPhase.TotalMinutes:F1}m until break)[/]");
         table.AddRow(
             "Village Resources",
-            $"G: {res.Gold:N0} | E: {res.Elixir:N0} | DE: {res.DarkElixir:N0} | Builders: {res.FreeBuilders}/{res.TotalBuilders}");
+            res.ToString());
         table.AddRow(
             "Raids / Skips",
             $"Completed: {engine.Stats.RaidsCompleted} (Started: {engine.Stats.RaidsStarted}) | Skipped: {engine.Stats.BasesSkipped}");

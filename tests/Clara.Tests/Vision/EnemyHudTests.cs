@@ -8,6 +8,12 @@ public class EnemyHudTests
     private static readonly string Root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
 
     [Theory]
+    [InlineData("double-large-gold", 2740222, true)]
+    [InlineData("double-large-elixir", 3227214, true)]
+    [InlineData("double-return", 904826, true)]
+    [InlineData("double-gold", 504900, true)]
+    [InlineData("double-elixir", 454280, true)]
+    [InlineData("double-dark", 4912, false)]
     [InlineData("gold", 836785, true)]
     [InlineData("elixir", 825653, true)]
     [InlineData("dark", 10600, false)]

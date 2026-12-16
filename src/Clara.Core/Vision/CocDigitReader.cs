@@ -14,6 +14,7 @@ public sealed class CocDigitReader : IDisposable
     private readonly Dictionary<char, Mat> _glyphTemplates = new();
     private readonly Dictionary<char, List<Mat>> _hudVariants = new();
     private readonly Dictionary<char, List<Mat>> _enemyVariants = new();
+    private readonly Mat? _bonusIcon;
     private bool _disposed;
 
     public CocDigitReader(string? digitsDirectory = null)
@@ -24,6 +25,8 @@ public sealed class CocDigitReader : IDisposable
         if (!string.IsNullOrWhiteSpace(digitsDirectory) && Directory.Exists(digitsDirectory))
         {
             customLoaded = LoadCustomGlyphOverrides(digitsDirectory);
+            var icon = Path.Combine(digitsDirectory, "enemy", "loot-bonus.png");
+            if (File.Exists(icon)) _bonusIcon = Cv2.ImRead(icon);
         }
 
         ClaraLog.Debug(
@@ -44,10 +47,30 @@ public sealed class CocDigitReader : IDisposable
         return visible ? Inspect(crop, tinted, enemy) : new("unavailable", null, 0, 0);
     }
 
+    private Mat CounterMask(Mat crop, bool tinted, bool enemy)
+    {
+        // The bonus icon sits between the already adjusted amount and the 2x badge.
+        // Its presence also changes dark elixir from white to yellow.
+        if (enemy && crop.Channels() == 3 && _bonusIcon != null && crop.Width >= 100 &&
+            TemplateMatcher.FindBest(crop, _bonusIcon, .70) is { Found: true } bonus &&
+            bonus.Bounds.X > 18 && bonus.Bounds.Y is >= 5 and <= 12)
+        {
+            using var amount = new Mat(crop, new Rect(0, 0, bonus.Bounds.X - 2, crop.Height));
+            var yellow = new Mat();
+            Cv2.InRange(amount, new Scalar(0, 205, 205), new Scalar(155, 255, 255), yellow);
+            // The left edge of the loot ROI includes part of the gold coin.
+            Cv2.Rectangle(yellow, new Rect(0, 0, 7, yellow.Height), Scalar.Black, -1);
+            using var leadingDigit = new Mat(yellow, new Rect(8, 0, 8, yellow.Height));
+            if (Cv2.CountNonZero(leadingDigit) >= 12) return yellow;
+            yellow.Dispose();
+        }
+        return ExtractWhiteGlyphMask(crop, tinted);
+    }
+
     public Inspection Inspect(Mat crop, bool tinted = false, bool enemy = false)
     {
         if (crop.Empty()) return new("missing", null, 0, 0);
-        using var mask = ExtractWhiteGlyphMask(crop, tinted);
+        using var mask = CounterMask(crop, tinted, enemy);
         var boxes = SegmentGlyphBoxes(mask);
         if (boxes.Count == 0) return new("missing", null, 0, 0);
         if (enemy && _enemyVariants.Count > 0)
@@ -65,7 +88,7 @@ public sealed class CocDigitReader : IDisposable
         var minimum = 1.0;
         foreach (var box in boxes)
         {
-            if (box.X == 0 || box.Y == 0 || box.Right == crop.Width || box.Bottom == crop.Height)
+            if (box.X == 0 || box.Y == 0 || box.Right == mask.Width || box.Bottom == mask.Height)
                 return new("clipped", null, 0, boxes.Count);
             using var glyph = new Mat(mask, box);
             using var normalized = NormalizeBinaryGlyph(glyph);
@@ -98,28 +121,43 @@ public sealed class CocDigitReader : IDisposable
 
     public BuilderCounterReading? ReadBuilderCounter(Mat bgrRoi)
     {
-        var text = ReadTokens(bgrRoi, allowSlash: true, allowTintedLoot: false, out var boxCount);
-        var slashIndex = text.IndexOf('/');
-        if (slashIndex <= 0 || slashIndex >= text.Length - 1)
+        if (bgrRoi.Empty()) return null;
+        using var mask = ExtractWhiteGlyphMask(bgrRoi);
+        var boxes = SegmentGlyphBoxes(mask);
+        if (boxes.Count != 3) return null;
+
+        using var separator = new Mat(mask, boxes[1]);
+        if (!IsBuilderSeparator(separator)) return null;
+
+        int? Digit(Rect box)
         {
-            ClaraLog.Debug("CocDigitReader", "ReadBuildersUnreadable", ("tokens", text), ("boxes", boxCount));
-            return null;
+            using var glyph = new Mat(mask, box);
+            using var normalized = NormalizeBinaryGlyph(glyph);
+            return ClassifyGlyph(normalized, allowSlash: false) - '0';
         }
 
-        var left = text[..slashIndex];
-        var right = text[(slashIndex + 1)..];
+        var free = Digit(boxes[0]);
+        var total = Digit(boxes[2]);
+        if (free == null || total is not (> 0 and <= 6) || free > total) return null;
+        ClaraLog.Debug("CocDigitReader", "ReadBuilders", ("free", free), ("total", total));
+        return new BuilderCounterReading(free.Value, total.Value);
+    }
 
-        if (int.TryParse(left, out var free) &&
-            int.TryParse(right, out var total) &&
-            total > 0 &&
-            free >= 0 &&
-            free <= total)
+    private static bool IsBuilderSeparator(Mat glyph)
+    {
+        // A slash slopes left down the whole glyph. A seven also has a horizontal top stroke.
+        if (glyph.Width >= glyph.Height || glyph.Width < 4) return false;
+        int first = 0, last = 0;
+        for (int y = 0; y < glyph.Height; y++)
         {
-            ClaraLog.Debug("CocDigitReader", "ReadBuilders", ("free", free), ("total", total));
-            return new BuilderCounterReading(free, total);
+            using var row = glyph.Row(y);
+            var span = Cv2.BoundingRect(row);
+            if (span.Width == 0 || span.Width * 4 > glyph.Width * 3) return false;
+            int center = span.X + span.Width / 2;
+            if (y == 0) first = center;
+            last = center;
         }
-
-        return null;
+        return first - last >= glyph.Width * .4;
     }
 
     public int ExportSegmentedGlyphs(Mat bgrRoi, string outputDirectory)
@@ -174,6 +212,7 @@ public sealed class CocDigitReader : IDisposable
             mat.Dispose();
         }
 
+        _bonusIcon?.Dispose();
         _glyphTemplates.Clear();
         foreach (var variants in _hudVariants.Values.Concat(_enemyVariants.Values))
             foreach (var glyph in variants) glyph.Dispose();

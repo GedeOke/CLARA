@@ -40,7 +40,7 @@ public sealed class AutoFarmEngineTests : IDisposable
             ScreenTemplateNames.UpgradeElixirButton,
             ScreenTemplateNames.WallTitle, ScreenTemplateNames.WallConfirm, ScreenTemplateNames.WallGold, ScreenTemplateNames.WallElixir,
             "chest_left.png", "chest_right.png", "star_bonus.png", "star_claim.png", "chest_tap.png", "chest_key.png",
-            "chest_continue.png", "chest_table.png", "chest_opening.png", "siege_transition.png"
+            "chest_continue.png", "chest_table.png", "chest_opening.png", "siege_transition.png", "wall_close.png", ScreenTemplateNames.CollectorGoldBubble
         ];
 
         for (var i = 0; i < names.Length; i++)
@@ -990,6 +990,81 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.False(await caster.TryCastAsync(card,target,_ => checks.Dequeue(),default));
         caster.Reset();
         Assert.Empty(caster.Reconcile([card with { Count=1 }]));
+    }
+
+    [Theory]
+    [InlineData("5000000", "2000000", true)]
+    [InlineData("18000000", "18000000", false)]
+    public async Task MissingBuilderPreservesBalancesAndSkipsUpgrades(string gold, string elixir, bool canFarm)
+    {
+        var config = CreateTestConfig() with
+        {
+            Economy = new EconomyConfig { EnableAutoBuildingUpgrade = true, EnableWallDump = true,
+                EnableWallDrainMode = true, WallDumpGoldThreshold = 1000000 }
+        };
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader, new InputHumanizer(new Random(17)),
+            new SessionScheduler(config.Session));
+        for (var i = 0; i < 3; i++)
+        {
+            var frame = BuildHomeFrame(gold, elixir, "20000", "1/5");
+            var area = config.Rois.VillageBuilderCount;
+            Cv2.Rectangle(frame,new Rect(area.X,area.Y,area.Width,area.Height),Scalar.Black,-1);
+            driver.EnqueueFrame(frame);
+            var step = await engine.RunStepAsync();
+            Assert.Equal(long.Parse(gold), engine.Stats.LastVillageResources.Gold);
+            Assert.Equal(long.Parse(elixir), engine.Stats.LastVillageResources.Elixir);
+            Assert.Equal(20000, engine.Stats.LastVillageResources.DarkElixir);
+            Assert.Null(engine.Stats.LastVillageResources.FreeBuilders);
+            Assert.Contains("Builders: ?", engine.Stats.LastVillageResources.ToString());
+            Assert.Equal(i == 2 && canFarm ? EngineStepOutcome.OpeningAttackMenu : EngineStepOutcome.UnknownScreenWaiting,step.Outcome);
+            Assert.Equal(i == 2 && !canFarm,step.StopRun);
+        }
+        Assert.Equal(canFarm ? 1 : 0,driver.Taps.Count);
+        Assert.Equal(0,engine.Stats.WallsUpgraded + engine.Stats.BuildingsUpgraded);
+    }
+
+    [Fact]
+    public async Task CollectorUsesOneTapThenRefreshesBeforeAttacking()
+    {
+        var cfg = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir,cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(cfg,driver,detector,reader,new InputHumanizer(new Random(17)),
+            new SessionScheduler(cfg.Session));
+        var frame = BuildHomeFrame("500000","200000","20000","1/5");
+        foreach (var x in new[] { 340,610 })
+        {
+            var marker = _markers[ScreenTemplateNames.CollectorGoldBubble];
+            using var tile = new Mat(frame,new Rect(x,240,marker.Width,marker.Height));
+            marker.CopyTo(tile);
+        }
+        driver.EnqueueFrame(frame.Clone());
+        driver.EnqueueFrame(frame);
+        await engine.RunStepAsync();
+        Assert.Single(driver.Taps);
+        Assert.Equal(1,engine.Stats.CollectorsTapped);
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu,(await engine.RunStepAsync()).Outcome);
+        Assert.Equal(2,driver.Taps.Count);
+    }
+
+    [Fact]
+    public async Task UnexpectedWallModalClosesOnlyWithVerifiedCross()
+    {
+        var cfg = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir,cfg.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(cfg,driver,detector,reader,new InputHumanizer(new Random(17)),
+            new SessionScheduler(cfg.Session));
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.AttackButton,108,620),
+            (ScreenTemplateNames.WallTitle,480,77),(ScreenTemplateNames.WallConfirm,880,590),
+            ("wall_close.png",1116,72)));
+        Assert.Equal(EngineStepOutcome.RecoveredFromPopup,(await engine.RunStepAsync()).Outcome);
+        Assert.Equal(new Point2D(1144,90),Assert.Single(driver.Taps));
     }
 
     private BotConfig CreateTestConfig() => new()

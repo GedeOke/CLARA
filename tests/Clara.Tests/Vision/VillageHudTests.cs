@@ -9,6 +9,7 @@ public class VillageHudTests
     private static Mat Crop(string name) => Cv2.ImRead(Path.Combine(Root, "tests/Clara.Tests/Vision/Fixtures", name + ".png"));
 
     [Theory]
+    [InlineData("elixir-builder", 2381958)]
     [InlineData("gold", 17175366)]
     [InlineData("elixir", 11711536)]
     [InlineData("dark", 212107)]
@@ -31,6 +32,26 @@ public class VillageHudTests
         var result = reader.Inspect(crop);
         Assert.Equal(expected, result.Value);
         Assert.Equal(expected.ToString().Length, result.Glyphs);
+    }
+
+    [Fact]
+    public void BuilderSlashMustNotBeReadAsSeven()
+    {
+        using var reader = new CocDigitReader(Path.Combine(Root, "assets/digits"));
+        using var crop = Crop("builder-four");
+        Assert.Equal(new BuilderCounterReading(4, 5), reader.ReadBuilderCounter(crop));
+    }
+
+    [Theory]
+    [InlineData("475")]
+    [InlineData("4/0")]
+    [InlineData("6/5")]
+    [InlineData("4/55")]
+    public void MalformedBuilderReadingsStayUnknown(string text)
+    {
+        using var reader = new CocDigitReader();
+        using var roi = CocDigitReader.RenderOutlinedLabelForTest(text, Scalar.Black);
+        Assert.Null(reader.ReadBuilderCounter(roi));
     }
 
     [Fact]

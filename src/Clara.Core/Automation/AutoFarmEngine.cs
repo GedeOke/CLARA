@@ -36,7 +36,8 @@ public enum EngineStepOutcome
     WatchdogRecoveryTriggered,
     WaitingForRewardChest,
     WaitingForVillage,
-    RaidLimitReached
+    RaidLimitReached,
+    CollectedResource
 }
 
 public readonly record struct EngineStepReport(
@@ -73,6 +74,7 @@ public sealed class AutoFarmEngine
     private bool _skipBuilderUntilNextRaid;
     private bool _wallDrainActive;
     private int _wallsDrainedInVisit;
+    private readonly HashSet<string> _collectedThisVisit = [];
     private int _currentNextCount;
     private int _consecutiveUnknownScreens;
     private int _chestChecks;
@@ -157,7 +159,7 @@ public sealed class AutoFarmEngine
         var report = detection.Screen switch
         {
             GameScreen.RewardChest => await HandleRewardChestAsync(frame, cancellationToken),
-            GameScreen.ChestResult or GameScreen.StarBonusPopup or GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
+            GameScreen.WallUpgradePopup or GameScreen.ChestResult or GameScreen.StarBonusPopup or GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
                 await HandlePopupAsync(detection, cancellationToken),
             GameScreen.PickRewardPopup =>
                 await HandlePickRewardPopupAsync(cancellationToken),
@@ -210,7 +212,7 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> HandlePopupAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
-        if (detection.Screen is GameScreen.StarBonusPopup or GameScreen.ChestResult)
+        if (detection.Screen is GameScreen.StarBonusPopup or GameScreen.ChestResult or GameScreen.WallUpgradePopup)
         {
             await _driver.TapAsync(detection.MatchedBounds.Center, ct);
             _awaitVillageRewards = false;
@@ -218,7 +220,7 @@ public sealed class AutoFarmEngine
         else await TapInsideAsync(detection.MatchedBounds, ct);
         Stats.PopupsRecovered++;
 
-        var delayMs = detection.Screen is GameScreen.DisconnectPopup or GameScreen.StarBonusPopup or GameScreen.ChestResult
+        var delayMs = detection.Screen is GameScreen.DisconnectPopup or GameScreen.StarBonusPopup or GameScreen.ChestResult or GameScreen.WallUpgradePopup
             ? _humanizer.NextDelayMs(1800, 3200)
             : _humanizer.NextDelayMs(8000, 14000);
         await _driver.DelayAsync(delayMs, ct);
@@ -270,24 +272,27 @@ public sealed class AutoFarmEngine
         _activeRaidInitialLoot = null;
         _pendingEconomyDecision = default;
 
+        var reading = ReadVillageResources(frame, out var attackOnly);
         if (_maxRaids > 0 && Stats.RaidsCompleted >= _maxRaids)
             return new EngineStepReport(EngineStepOutcome.RaidLimitReached,GameScreen.HomeVillage,
                 $"Completed {Stats.RaidsCompleted} raids and returned to the village.",true);
 
-        if (ReadVillageResources(frame, out var attackOnly) is not { } resources)
+        if (reading is not { } resources)
         {
             if (!attackOnly || !LastCounterAttempt(detection.Screen))
                 return await WaitForCountersAsync(detection.Screen, ct);
 
             _readFailures = 0;
-            return await OpenAttackMenuAsync(detection, ct);
+            _wallDrainActive = false;
+            var report = await OpenAttackMenuAsync(detection, ct);
+            return report with { Detail = "Incomplete village HUD. Skipping upgrades and opening Attack." };
         }
 
         _readFailures = 0;
-        await CollectResourceBubblesAsync(frame, ct);
+        if (await CollectResourceBubbleAsync(frame, ct))
+            return new EngineStepReport(EngineStepOutcome.CollectedResource,GameScreen.HomeVillage,
+                "Collected resource. Refreshing village before further input.");
 
-
-        Stats.LastVillageResources = resources;
 
         var economyDecision = EconomyPlanner.Decide(resources, _config.Economy, _wallDrainActive);
         if (_config.Economy.EnableWallDrainMode)
@@ -1088,7 +1093,7 @@ public sealed class AutoFarmEngine
                 : $"Saved diagnostic capture '{snapshotPath}' and sent Escape.");
     }
 
-    private async Task CollectResourceBubblesAsync(Mat frame, CancellationToken ct)
+    private async Task<bool> CollectResourceBubbleAsync(Mat frame, CancellationToken ct)
     {
         string[] bubbleTemplates =
         [
@@ -1099,14 +1104,17 @@ public sealed class AutoFarmEngine
 
         foreach (var bubbleTemplate in bubbleTemplates)
         {
-            var bubbles = _detector.FindAllTemplates(frame, bubbleTemplate, maxResults: 8, thresholdOverride: 0.72);
-            foreach (var bubble in bubbles)
-            {
-                await TapInsideAsync(bubble.Bounds, ct);
-                Stats.CollectorsTapped++;
-                await _driver.DelayAsync(_humanizer.NextDelayMs(110, 220), ct);
-            }
+            // One tap collects the whole resource type. Other locations immediately become stale.
+            if (_collectedThisVisit.Contains(bubbleTemplate) ||
+                !_detector.TryFindTemplate(frame,bubbleTemplate,out var bubble,new Rect2D(210,105,880,545)))
+                continue;
+            _collectedThisVisit.Add(bubbleTemplate);
+            await _driver.TapAsync(bubble.Bounds.Center,ct);
+            Stats.CollectorsTapped++;
+            await _driver.DelayAsync(650,ct);
+            return true;
         }
+        return false;
     }
 
     private async Task<EngineStepReport> WaitForCountersAsync(GameScreen screen, CancellationToken ct)
@@ -1145,9 +1153,18 @@ public sealed class AutoFarmEngine
         var elixir = _digitReader.Inspect(elixirMat).Value;
         var dark = _digitReader.Inspect(darkMat).Value;
         var builders = _digitReader.ReadBuilderCounter(builderMat);
-        // A free builder excludes PauseStorageFull. Never plan spending on partial data.
-        attackOnly = !_config.Economy.EnableWallDump && !_config.Economy.EnableAutoBuildingUpgrade &&
-                     builders is { FreeBuilders: > 0 } && (gold > 0 || elixir > 0);
+        Stats.LastVillageResources = new VillageHud(gold, elixir, dark, builders?.FreeBuilders, builders?.TotalBuilders);
+        var economy = _config.Economy;
+        // Keep economic actions behind a complete reading. Without a builder count,
+        // require both primary balances and rule out the full-storage pause.
+        var missingBuilder = builders == null && gold.HasValue && elixir.HasValue &&
+            (gold < economy.StorageFullGoldThreshold || elixir < economy.StorageFullElixirThreshold);
+        var noUpgrades = !economy.EnableWallDump && !economy.EnableAutoBuildingUpgrade &&
+            builders is { FreeBuilders: > 0 };
+        attackOnly = (gold > 0 || elixir > 0) && (missingBuilder || noUpgrades);
+        if (builders == null || gold == null || elixir == null || dark == null)
+            ClaraLog.Warn("AutoFarmEngine", "IncompleteVillageHud", ("hud", Stats.LastVillageResources.ToString()),
+                ("attackOnly", attackOnly));
         if (gold == null || elixir == null || dark == null || builders == null)
             return null;
         return new VillageResources(gold.Value, elixir.Value, dark.Value,
@@ -1187,6 +1204,7 @@ public sealed class AutoFarmEngine
         }
 
         Stats.RaidsCompleted++;
+        _collectedThisVisit.Clear();
         _raidLootCredited = true;
         _wallsDrainedInVisit = 0;
         _wallDrainActive = false;
