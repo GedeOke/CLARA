@@ -65,20 +65,22 @@ public class TacticalTests
 
     [Theory]
     [InlineData("Lightning",841,6)]
+    [InlineData("Lightning",845,6,"-live")]
+    [InlineData("Lightning",845,6,"-live",false)]
     [InlineData("Earthquake",765,3)]
     [InlineData("Freeze",917,2)]
-    public void ReadEnlargedSpellWithVisibleBadge(string name,int x,int count)
+    public void ReadEnlargedSpellWithVisibleBadge(string name,int x,int count,string suffix = "",bool selected = true)
     {
         var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../"));
         using var detector = new ScreenDetector(Path.Combine(root,"assets/templates"),.82);
         using var digits = new CocDigitReader(Path.Combine(root,"assets/digits"));
         using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
         using var image = Cv2.ImRead(Path.Combine(root,"tests/Clara.Tests/Vision/Fixtures",
-            $"selected-{name.ToLowerInvariant()}.png"));
+            $"{(selected ? "selected" : "idle")}-{name.ToLowerInvariant()}{suffix}.png"));
         using var region = new Mat(frame,new Rect(x-40,615,80,105));
         image.CopyTo(region);
         var card = Assert.Single(SpellBar.Read(frame,detector,digits));
-        Assert.True(card.Selected);
+        Assert.Equal(selected,card.Selected);
         Assert.Equal(name,card.Name);
         Assert.Equal(count,card.Count);
     }

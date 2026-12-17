@@ -21,7 +21,7 @@ public static class SpellBar
             // The selected card grows and gains a white border. Its center only shifts by 2-3 px.
             bool selected = screens.TryFindTemplate(frame,stem + "_selected.png",out var hit,bar) &&
                             hit.Confidence >= .92;
-            if (!selected && name is "Freeze" or "Earthquake")
+            if (!selected && name is "Freeze" or "Earthquake" or "Lightning")
                 selected = screens.TryFindTemplate(frame,stem + "_selecting.png",out hit,bar) &&
                            hit.Confidence >= .92;
             if (!selected && (!screens.TryFindTemplate(frame,stem + ".png",out hit,bar) ||

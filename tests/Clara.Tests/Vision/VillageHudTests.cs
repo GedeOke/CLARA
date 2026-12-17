@@ -12,6 +12,7 @@ public class VillageHudTests
     [InlineData("elixir-builder", 2381958)]
     [InlineData("gold", 17175366)]
     [InlineData("gold-dec17", 4307845)]
+    [InlineData("home-three", 7163918)]
     [InlineData("elixir", 11711536)]
     [InlineData("dark", 212107)]
     [InlineData("dark-return", 217391)]
