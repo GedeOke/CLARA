@@ -17,7 +17,7 @@
 
 ## Local tactical analysis
 
-Use [the tactical guide](docs/tactical-ai.md) to prepare an optional CPU model, replay captures and inspect annotated maps. The `analyze` command never sends game input. The existing `run` command still drives the game. It only attempts experimental spell casts when explicitly enabled with a model and `--cast-spells`.
+The bundled home detector ranks collector and wall controls during `run`. Use [the tactical guide](docs/tactical-ai.md) to inspect its predictions, prepare an optional combat model and replay captures. The `analyze` command never sends game input. Combat spell casting requires a combat model and `--cast-spells`.
 
 ## Why CLARA Exists
 

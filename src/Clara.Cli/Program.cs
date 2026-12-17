@@ -631,8 +631,12 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
             if (settings.CastSpells && settings.AiModel == null)
                 throw new ArgumentException("--cast-spells requires --ai-model.");
             using var model = settings.AiModel == null ? null : new VillageDetector(settings.AiModel);
+            if (model?.IsHomeModel == true)
+                throw new ArgumentException("--ai-model expects a combat model. The home model loads automatically.");
             var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,settings.CastSpells);
-            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler, tactical:tactical, maxRaids:settings.MaxRaids);
+            using var home = HomeVision.Load(Path.Combine(config.TemplatesDirectory, "..", "home.onnx"));
+            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler,
+                tactical: tactical, maxRaids: settings.MaxRaids, home: home);
 
             ClaraLog.Info(
                 "RunCommand",

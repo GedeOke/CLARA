@@ -1,6 +1,22 @@
 # Tactical analysis on Windows
 
-CLARA runs inference locally with two CPU threads using ONNX Runtime. The CLI has no Python dependency. The release excludes model weights. Only load trusted ONNX files.
+CLARA runs inference locally with two CPU threads using ONNX Runtime. The CLI has no Python dependency. The release includes the home model. Combat weights are separate. Only load trusted ONNX files.
+
+## Home village
+
+`run` loads `assets/home.onnx` beside the templates directory. It ranks OpenCV matches for collection bubbles, wall rows and upgrade buttons. If the model is absent or fails, CLARA uses template scores. Wall spans and storage buildings appear in diagnostics. Neither determines capacity. CLARA still checks the two resource bars, builder count, price, currency, reserves, confirmation and the resulting balances.
+
+Inspect a normalized screenshot without sending game input.
+
+```powershell
+./clara.exe analyze --model assets/home.onnx --input logs/capture.png --render
+```
+
+The home model is a custom single-scale YOLO-style network with a stride of eight pixels. It predicts objectness, center offsets, box size and class at each grid location. Home analysis emits independent detections per frame at confidence 0.8 or higher. Its track IDs are local to a frame. The combat tracker and tactical recommendations require the separate combat model.
+
+The training set is small and specific to one village layout, zoom range and English game interface. Confidence scores are not measured accuracy. Similar screens from this account provide regression checks, not an independent benchmark. Do not use these detections alone to authorize payment.
+
+To retrain, replace the private frame paths and center-based annotations in `scripts/train-home.py` with your own 1280 × 720 samples. Include negative frames. Install the pinned training dependencies listed in the script in a virtual environment and run `python scripts/train-home.py` from the repository root. This replaces `assets/home.onnx`. Test the new weights on separate captures before using them live.
 
 ## Prepare a local model once
 

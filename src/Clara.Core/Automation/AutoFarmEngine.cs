@@ -73,6 +73,7 @@ public sealed class AutoFarmEngine
     private bool _raidLootCredited;
     private bool _skipBuilderUntilNextRaid;
     private bool _wallDrainActive;
+    private readonly HomeVision? _home;
     private int _wallsDrainedInVisit;
     private readonly HashSet<string> _collectedThisVisit = [];
     private int _currentNextCount;
@@ -92,10 +93,12 @@ public sealed class AutoFarmEngine
         SessionScheduler scheduler,
         Func<DateTimeOffset>? clock = null,
         TacticalCombat? tactical = null,
-        int maxRaids = 0)
+        int maxRaids = 0,
+        HomeVision? home = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxRaids);
         _maxRaids = maxRaids;
+        _home = home;
         _tactical = tactical;
         _config = config;
         _driver = driver;
@@ -415,8 +418,11 @@ public sealed class AutoFarmEngine
         {
             if (_detector.Detect(drawer).Screen != GameScreen.BuilderSuggestionMenu)
                 return StopWall("Builder menu disappeared.");
-            if (_detector.TryFindTemplate(drawer, ScreenTemplateNames.WallUpgradeRow, out var row,
-                    new Rect2D(970, 90, 250, 560)) && row.Bounds.Y <= 610)
+            var candidates = _detector.FindAllTemplates(drawer, ScreenTemplateNames.WallUpgradeRow,
+                searchRoi: new Rect2D(970, 90, 250, 560));
+            var row = HomeVision.Choose(candidates.Where(c => c.Bounds.Y <= 610),
+                _home?.Inspect(drawer) ?? [], "wall_row");
+            if (row.Found)
             {
                 await TapInsideAsync(row.Bounds, ct);
                 await _driver.DelayAsync(1150, ct);
@@ -483,7 +489,9 @@ public sealed class AutoFarmEngine
         var button = payGold ? ScreenTemplateNames.UpgradeGoldButton : ScreenTemplateNames.UpgradeElixirButton;
         var bar = new Rect2D(300, 530, 640, 118);
         // The hammer handle is red even on affordable walls. Inspect only the price line.
-        if (!_detector.TryFindTemplate(selected, button, out var match, bar) ||
+        var match = HomeVision.Choose(_detector.FindAllTemplates(selected, button, searchRoi: bar),
+            _home?.Inspect(selected) ?? [], "upgrade");
+        if (!match.Found ||
             IsButtonCostUnaffordableRed(selected, new Rect2D(match.Bounds.X - 46, match.Bounds.Y + 2, 59, 13)))
             return StopWall($"Missing or unaffordable {currency} button.");
 
@@ -1125,12 +1133,14 @@ public sealed class AutoFarmEngine
             ScreenTemplateNames.CollectorDarkBubble
         ];
 
+        var objects = _home?.Inspect(frame) ?? [];
         foreach (var bubbleTemplate in bubbleTemplates)
         {
             // One tap collects the whole resource type. Other locations immediately become stale.
-            if (_collectedThisVisit.Contains(bubbleTemplate) ||
-                !_detector.TryFindTemplate(frame,bubbleTemplate,out var bubble,new Rect2D(210,105,880,545)))
-                continue;
+            if (_collectedThisVisit.Contains(bubbleTemplate)) continue;
+            var bubble = HomeVision.Choose(_detector.FindAllTemplates(frame, bubbleTemplate,
+                searchRoi: new Rect2D(210,105,880,545)), objects, "collector");
+            if (!bubble.Found) continue;
             _collectedThisVisit.Add(bubbleTemplate);
             await _driver.TapAsync(bubble.Bounds.Center,ct);
             Stats.CollectorsTapped++;

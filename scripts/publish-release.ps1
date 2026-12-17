@@ -50,6 +50,7 @@ try {
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "docs") | Out-Null
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "scripts") | Out-Null
     Copy-Item (Join-Path $repoRoot "scripts/export-village.py") (Join-Path $releaseDir "scripts/export-village.py")
+    Copy-Item (Join-Path $repoRoot "scripts/train-home.py") (Join-Path $releaseDir "scripts/train-home.py")
     Copy-Item (Join-Path $repoRoot "docs/tactical-ai.md") (Join-Path $releaseDir "docs/tactical-ai.md")
     Copy-Item (Join-Path $repoRoot "docs/examples") (Join-Path $releaseDir "docs/examples") -Recurse -Force
     Copy-Item (Join-Path $repoRoot "README.md") (Join-Path $releaseDir "README.md") -Force

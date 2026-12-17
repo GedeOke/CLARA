@@ -87,6 +87,7 @@ public sealed class VillageDetector : IDisposable
 {
     private readonly InferenceSession _session;
     private readonly string[] _labels;
+    public bool IsHomeModel { get; }
     private readonly bool _rawX;
     private readonly int _side;
     private readonly DenseTensor<float> _input;
@@ -101,9 +102,10 @@ public sealed class VillageDetector : IDisposable
         {
             var metadata = _session.ModelMetadata.CustomMetadataMap;
             _labels = JsonSerializer.Deserialize<string[]>(metadata["clara.labels"]) ?? [];
+            IsHomeModel = metadata["clara.format"] == "home-grid";
             _rawX = metadata["clara.format"] switch
             {
-                "yolov5" => false,
+                "yolov5" or "home-grid" => false,
                 "yolox-raw" => true,
                 _ => throw new InvalidDataException("Unsupported detection format")
             };

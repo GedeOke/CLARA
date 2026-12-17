@@ -62,7 +62,10 @@ public sealed class AnalyzeCommand : Command<AnalyzeSettings>
             var screen = TacticalObserver.Classify(frame,screens);
             long timestamp = settings.Live ? start : (long)i * settings.Interval;
             var timer = Stopwatch.StartNew();
-            var state = observer.Analyze(frame, screen, timestamp);
+            var state = model.IsHomeModel
+                ? new TacticalState(model.Detect(frame).Where(d => d.Confidence >= .8f)
+                    .Select((d, j) => new Track(j, d, 1, 1, 0, 0)).ToArray(), [], [])
+                : observer.Analyze(frame, screen, timestamp);
             var cards = screen is GameScreen.ActiveCombat or GameScreen.EnemyBaseScout
                 ? SpellBar.Read(frame,screens,digits).ToArray() : [];
             state = state with { Recommendations = SpellBar.Plan(state,cards) };
