@@ -350,7 +350,10 @@ public sealed class AutoFarmEngine
             }
         }
 
-        return await OpenAttackMenuAsync(detection, ct);
+        var opening = await OpenAttackMenuAsync(detection, ct);
+        return economyDecision.Kind == EconomyActionKind.None
+            ? opening with { Detail = $"{economyDecision.Reason} Opening attack menu." }
+            : opening;
     }
 
     private async Task<EngineStepReport> OpenAttackMenuAsync(ScreenDetectionResult detection, CancellationToken ct)
@@ -461,7 +464,18 @@ public sealed class AutoFarmEngine
             return StopWall($"Uncertain wall quote or balance G={g} E={e} price={quote}.");
 
         var config = _config.Economy;
-        var currency = EconomyPlanner.WallPayment(gold, elixir, price, config, _wallDrainActive);
+        bool firstWall = _wallsDrainedInVisit == 0;
+        bool full = false;
+        if (config.RequireBothStoragesFullForWalls && firstWall)
+        {
+            using var goldBar = CropSafe(selected, new Rect2D(745, 56, 170, 32));
+            using var elixirBar = CropSafe(selected, new Rect2D(745, 99, 170, 32));
+            full = gold == Stats.LastVillageResources.Gold && elixir == Stats.LastVillageResources.Elixir &&
+                StorageBars.BothFull(goldBar, elixirBar, gold, elixir);
+            if (!full) return await FinishWallsAsync("Full storage balances could not be confirmed.", ct);
+        }
+        var currency = EconomyPlanner.WallPayment(gold, elixir, price, config,
+            _wallDrainActive && !firstWall, full);
         if (currency == ResourceCurrency.None)
             return await FinishWallsAsync("Wall price would breach reserves.", ct);
 
@@ -875,11 +889,20 @@ public sealed class AutoFarmEngine
         await _driver.ZoomOutAsync(ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(350, 500), ct);
         using var frame = _driver.CaptureFrame();
-        if (_detector.Detect(frame).Screen != GameScreen.EnemyBaseScout) return false;
-        var points = DeploymentVision.OutsideBoundary(frame);
-        if (points.Count == 0) return false;
-
         var slotCount = Math.Clamp(_config.Combat.TroopSlotCount, 1, 10);
+        IReadOnlyList<Point2D> points;
+        for (int attempt = 1; ; attempt++)
+        {
+            if (_detector.Detect(frame).Screen != GameScreen.EnemyBaseScout) return false;
+            points = DeploymentVision.OutsideBoundary(frame);
+            if (points.Count > 0 && Enumerable.Range(0, slotCount)
+                .Any(i => ReadTroopCount(frame, GetArmySlotRect(i)) > 0)) break;
+            ClaraLog.Warn("Combat", "DeploymentNotReady", ("attempt", attempt), ("safePoints", points.Count));
+            if (attempt >= 3) return false;
+            await _driver.DelayAsync(400, ct);
+            using var fresh = _driver.CaptureFrame();
+            fresh.CopyTo(frame);
+        }
         var waveLimit = Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4);
         var batchLimit = Math.Clamp(_config.Combat.DropsPerRound, 1, points.Count);
         var used = new HashSet<Point2D>();
@@ -1159,16 +1182,15 @@ public sealed class AutoFarmEngine
         // require both primary balances and rule out the full-storage pause.
         var missingBuilder = builders == null && gold.HasValue && elixir.HasValue &&
             (gold < economy.StorageFullGoldThreshold || elixir < economy.StorageFullElixirThreshold);
-        var noUpgrades = !economy.EnableWallDump && !economy.EnableAutoBuildingUpgrade &&
-            builders is { FreeBuilders: > 0 };
-        attackOnly = (gold > 0 || elixir > 0) && (missingBuilder || noUpgrades);
+        attackOnly = (gold > 0 || elixir > 0) && (missingBuilder || builders is { FreeBuilders: > 0 });
         if (builders == null || gold == null || elixir == null || dark == null)
             ClaraLog.Warn("AutoFarmEngine", "IncompleteVillageHud", ("hud", Stats.LastVillageResources.ToString()),
                 ("attackOnly", attackOnly));
         if (gold == null || elixir == null || dark == null || builders == null)
             return null;
         return new VillageResources(gold.Value, elixir.Value, dark.Value,
-            builders.Value.FreeBuilders, builders.Value.TotalBuilders);
+            builders.Value.FreeBuilders, builders.Value.TotalBuilders,
+            StorageBars.BothFull(goldMat, elixirMat, gold.Value, elixir.Value));
     }
 
     private EnemyLoot? ReadEnemyLoot(Mat frame)

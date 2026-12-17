@@ -5,6 +5,20 @@ namespace Clara.Tests.Economy;
 
 public sealed class EconomyPlannerTests
 {
+    [Theory]
+    [InlineData(11000000, 10999999, false, false)]
+    [InlineData(10999999, 11000000, false, false)]
+    [InlineData(11000000, 11000000, false, true)]
+    [InlineData(10500000, 11000000, true, true)]
+    public void BothStoragesMustBeFullToStartButNotToContinue(long gold, long elixir, bool draining, bool allowed)
+    {
+        var config = DefaultConfig() with { RequireBothStoragesFullForWalls = true, EnableWallDrainMode = true };
+        bool full = gold == 11000000 && elixir == 11000000;
+        var decision = EconomyPlanner.Decide(new VillageResources(gold, elixir, 100, 3, 5, full), config, draining);
+        Assert.Equal(allowed ? EconomyActionKind.DumpToWall : EconomyActionKind.None, decision.Kind);
+        Assert.Equal(allowed, EconomyPlanner.WallPayment(gold, elixir, 500000, config, draining, full) != ResourceCurrency.None);
+    }
+
     private static EconomyConfig DefaultConfig() => new()
     {
         EnableWallDump = true,
@@ -19,6 +33,14 @@ public sealed class EconomyPlannerTests
         StorageFullGoldThreshold = 11_000_000,
         StorageFullElixirThreshold = 11_000_000
     };
+
+    [Fact]
+    public void FirstWallRespectsDrainReserveEvenWithFullBars()
+    {
+        var config = DefaultConfig() with { RequireBothStoragesFullForWalls = true,
+            EnableWallDrainMode = true, WallDrainStopElixir = 2000000, WallDrainStopGold = 2000000 };
+        Assert.Equal(ResourceCurrency.None, EconomyPlanner.WallPayment(11000000, 11000000, 9500000, config, false, true));
+    }
 
     [Fact]
     public void Decide_DumpsToWallAndBlocksBuildingUpgrade_WhenOnlyReservedWallBuilderIsFree()

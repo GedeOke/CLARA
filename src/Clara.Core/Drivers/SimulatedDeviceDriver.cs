@@ -47,14 +47,14 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
 
         return phase switch
         {
-            0 => BuildHome("18 000 000", "5 100 000", "45 000", "1/5"),
+            0 => BuildHome("9500000", "9500000", "45 000", "1/5"),
             1 => BuildStamps((ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
                 (ScreenTemplateNames.WallUpgradeRow, 1016, 544)),
             2 => BuildWallDrawer(false),
             3 => BuildWallConfirmation(),
             4 => BuildWallDrawer(true),
             5 => BuildStamps((ScreenTemplateNames.BuilderMenuHeader, 1036, 56)),
-            6 => BuildHome("17 995 000", "5 100 000", "45 000", "1/5"),
+            6 => BuildHome("9495000", "9500000", "45 000", "1/5"),
             7 => BuildStamps((ScreenTemplateNames.FindMatchButton, 920, 485)),
             8 => BuildScout("220 000", "190 000", "700"),
             9 or 10 => BuildScout("860 000", "790 000", "5 800"),
@@ -107,8 +107,8 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
             (ScreenTemplateNames.WallUpgradeRow, 1016, 544),
             (ScreenTemplateNames.UpgradeGoldButton, 610, 560));
         StampLabel(frame, new Rect2D(1160, 556, 98, 25), "5000");
-        StampLabel(frame, new Rect2D(745, 56, 170, 32), paid ? "17995000" : "18000000");
-        StampLabel(frame, new Rect2D(745, 99, 170, 32), "5100000");
+        StampBalance(frame, new Rect2D(745, 56, 170, 32), paid ? "9495000" : "9500000", true);
+        StampBalance(frame, new Rect2D(745, 99, 170, 32), "9500000", false);
         return frame;
     }
 
@@ -123,11 +123,30 @@ public sealed class SimulatedDeviceDriver : IDeviceDriver, IDisposable
     private Mat BuildHome(string gold, string elixir, string dark, string builders)
     {
         var frame = BuildStamps((ScreenTemplateNames.AttackButton, 36, 608));
-        StampLabel(frame, _rois.VillageGold, gold);
-        StampLabel(frame, _rois.VillageElixir, elixir);
+        StampBalance(frame, _rois.VillageGold, gold, true);
+        StampBalance(frame, _rois.VillageElixir, elixir, false);
         StampLabel(frame, _rois.VillageDarkElixir, dark);
         StampLabel(frame, _rois.VillageBuilderCount, builders);
         return frame;
+    }
+
+    private static void StampBalance(Mat frame, Rect2D roi, string text, bool gold)
+    {
+        if (text != "9500000")
+        {
+            StampLabel(frame, roi, text);
+            return;
+        }
+        var color = gold ? new Scalar(40, 210, 235) : new Scalar(190, 50, 190);
+        using var bar = new Mat(frame, new Rect(roi.X, roi.Y, roi.Width, roi.Height));
+        bar.SetTo(color);
+        using var label = CocDigitReader.RenderOutlinedLabelForTest(text, color);
+        for (int i = 0; i < text.Length; i++)
+        {
+            using var source = new Mat(label, new Rect(11 + 20 * i, 10, 19, 22));
+            using var target = new Mat(bar, new Rect(roi.Width - 19 * (text.Length - i), 5, 19, 22));
+            source.CopyTo(target);
+        }
     }
 
     public static void StampDeployment(Mat frame, Rect2D slot)

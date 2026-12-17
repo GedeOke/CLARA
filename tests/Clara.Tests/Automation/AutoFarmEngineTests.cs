@@ -463,7 +463,7 @@ public sealed class AutoFarmEngineTests : IDisposable
 
     [Theory]
     [InlineData(true, false, "850 000", EngineStepOutcome.OpeningAttackMenu)]
-    [InlineData(true, true, "850 000", EngineStepOutcome.UnknownScreenWaiting)]
+    [InlineData(true, true, "850 000", EngineStepOutcome.OpeningAttackMenu)]
     [InlineData(false, false, "850 000", EngineStepOutcome.DeployedArmy)]
     [InlineData(false, false, "100 000", EngineStepOutcome.AbortedMatchmaking)]
     public async Task PartialCountersRequireEnoughEvidenceAfterRetries(
@@ -494,7 +494,7 @@ public sealed class AutoFarmEngineTests : IDisposable
             Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, (await engine.RunStepAsync()).Outcome);
         Assert.Empty(driver.Taps);
         Assert.Equal(expected, (await engine.RunStepAsync()).Outcome);
-        if (upgrades) Assert.Empty(driver.Taps);
+        if (upgrades) Assert.Single(driver.Taps);
     }
 
     [Fact]
@@ -684,12 +684,16 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(count, drops.Distinct().Count());
     }
 
-    [Fact]
-    public async Task DeploymentRetriesOnlyTheRemainingUnitsWithoutReselecting()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DeploymentRetriesOnlyTheRemainingUnitsWithoutReselecting(bool transientBoundary)
     {
         var config = CreateTestConfig() with { Combat = new CombatConfig { TroopSlotCount = 1, DeployHeroes = false } };
         var driver = new ScriptedFakeDriver();
-        foreach (var name in new[] { "live", "live", "two", "empty" })
+        driver.EnqueueFrame(DeploymentFrame("live", true));
+        if (transientBoundary) driver.EnqueueFrame(DeploymentFrame("live", false));
+        foreach (var name in new[] { "live", "two", "empty" })
             driver.EnqueueFrame(DeploymentFrame(name, true));
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
         using var reader = new CocDigitReader(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/digits")));

@@ -210,6 +210,8 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `lootFilter.minCombinedGoldElixir` | `1300000` | Combined Gold + Elixir floor for `Any` mode. |
 | `lootFilter.maxNextCount` | `40` | Maximum `Next` skips per search cycle before returning home to protect village Gold. |
 | `economy.enableWallDump` | `true` | Use Gold or Elixir for verified wall upgrades from the Builder menu. |
+| `economy.requireBothStoragesFullForWalls` | `true` | Wait for both full bars before starting a wall visit. This replaces the fixed triggers. CLARA checks the left edges of both bars and requires amounts in multiples of 100,000 because near-full bars can look identical. This is a visual estimate. |
+| `economy.enableAutoBuildingUpgrade` | `false` | Save balances for walls. Older custom configs must opt into the full-bar rule explicitly. |
 | `economy.enableWallDrainMode` | `true` | Recheck both balances and the wall price before each additional upgrade. |
 | `economy.maxWallsPerDrainSession` | `12` | Stop upgrading at this many verified walls and resume farming. The budget resets after a completed raid. |
 | `economy.wallDrainStopGold` / `wallDrainStopElixir` | `2000000` | Keep at least this much of each resource in drain mode, or its minimum reserve if higher. |

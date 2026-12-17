@@ -103,6 +103,7 @@ public sealed record LootFilterConfig
 public sealed record EconomyConfig
 {
     public bool EnableWallDump { get; init; } = true;
+    public bool RequireBothStoragesFullForWalls { get; init; }
     public bool EnableWallDrainMode { get; init; } = false;
     public bool ReserveBuilderForWalls { get; init; } = true;
     public long WallDumpGoldThreshold { get; init; } = 8_000_000;

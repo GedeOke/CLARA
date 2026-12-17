@@ -375,7 +375,7 @@ internal static class ClaraBanner
             new Markup($"[bold white]{Markup.Escape(ClaraBrandInfo.Expansion)}[/]"),
             new Text(string.Empty),
             new Markup("[grey]Target  :[/] Google Play Games PC (1280x720)"),
-            new Markup("[grey]Economy :[/] Wall dump + 1-builder wall reserve + auto-upgrade"),
+            new Markup("[grey]Economy :[/] See config/appsettings.json for wall and building rules"),
             new Markup("[grey]Combat  :[/] Collector ring + early loot-stall exit"),
             new Markup("[grey]Safety  :[/] Global [yellow]F10[/] kill-switch & session breaks"),
             new Markup($"[grey]Logs    :[/] {Markup.Escape(ClaraLog.MainLogPath)}"),
@@ -1078,7 +1078,8 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
             table.AddRow("Village Builders", builders is { } b ? $"{b.FreeBuilders}/{b.TotalBuilders}" : "Unreadable");
             if (gold is long g && elixir is long e && dark is long d && builders is { } count)
             {
-                var village = new VillageResources(g, e, d, count.FreeBuilders, count.TotalBuilders);
+                var village = new VillageResources(g, e, d, count.FreeBuilders, count.TotalBuilders,
+                    StorageBars.BothFull(vGoldMat, vElixirMat, g, e));
                 var decision = EconomyPlanner.Decide(village, config.Economy);
                 table.AddRow("Economy Decision", $"{decision.Kind} ({decision.Currency}): {Markup.Escape(decision.Reason)}");
             }
@@ -1149,7 +1150,7 @@ public sealed class SimulateCommand : AsyncCommand<SimulateSettings>
             var simConfig = baseConfig with
             {
                 TemplatesDirectory = tempTemplates,
-                Economy = baseConfig.Economy with { MaxWallsPerDrainSession = 1 },
+                Economy = baseConfig.Economy with { MaxWallsPerDrainSession = 1, RequireBothStoragesFullForWalls = true },
                 Combat = baseConfig.Combat with { EarlyEndBattleIdleSeconds = 2 }
             };
 

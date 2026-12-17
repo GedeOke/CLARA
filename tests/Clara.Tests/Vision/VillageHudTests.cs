@@ -11,6 +11,7 @@ public class VillageHudTests
     [Theory]
     [InlineData("elixir-builder", 2381958)]
     [InlineData("gold", 17175366)]
+    [InlineData("gold-dec17", 4307845)]
     [InlineData("elixir", 11711536)]
     [InlineData("dark", 212107)]
     [InlineData("dark-return", 217391)]
@@ -32,6 +33,20 @@ public class VillageHudTests
         var result = reader.Inspect(crop);
         Assert.Equal(expected, result.Value);
         Assert.Equal(expected.ToString().Length, result.Glyphs);
+    }
+
+    [Fact]
+    public void FullBarsRequireColorAndCapacityEvidence()
+    {
+        using var gold = Crop("gold-full");
+        using var elixir = Crop("elixir-full");
+        using var partial = Crop("elixir-cycle2");
+        using var near = Crop("gold-chain");
+        Assert.True(StorageBars.BothFull(gold, elixir, 18000000, 18000000));
+        Assert.True(StorageBars.BothFull(gold, elixir, 20000000, 21500000));
+        Assert.False(StorageBars.BothFull(near, elixir, 17832210, 18000000));
+        Assert.False(StorageBars.BothFull(gold, partial, 18000000, 16000000));
+        Assert.False(StorageBars.BothFull(elixir, gold, 18000000, 18000000));
     }
 
     [Fact]
