@@ -1,4 +1,6 @@
+using Clara.Core.Drivers;
 using Clara.Core.Intelligence;
+using Clara.Core.Primitives;
 using Clara.Core.Vision;
 using OpenCvSharp;
 namespace Clara.Tests.Intelligence;
@@ -165,5 +167,92 @@ public class TacticalTests
         Assert.Equal(2, boxes.Count);
         Assert.Equal(new Rect(300,100,200,200), boxes[0].Box);
         Assert.Equal("b",boxes[1].Label);
+    }
+
+    private sealed class StubDriver : IDeviceDriver
+    {
+        public Mat CaptureFrame() => new(720, 1280, MatType.CV_8UC3, Scalar.Black);
+        public Task TapAsync(Point2D canonicalPoint, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SwipeAsync(Point2D fromCanonical, Point2D toCanonical, int durationMs, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ZoomOutAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SendEscapeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DelayAsync(int milliseconds, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task PreCastSelectionAbortDoesNotLockSpellOut()
+    {
+        var caster = new SpellCaster(new StubDriver());
+        var card = new SpellCard("Lightning", 845, 665, 5, Selected: false);
+        var target = new Recommendation("Lightning", 600, 300, 0.7, "ad #1", 1);
+
+        Assert.False(await caster.TryCastAsync(card, target, _ => null, CancellationToken.None));
+        Assert.True(caster.Available(card));
+
+        int calls = 0;
+        bool cast = await caster.TryCastAsync(card, target, _ => ++calls == 1
+            ? card with { Selected = true }
+            : card with { Count = 4, Selected = true }, CancellationToken.None);
+        Assert.True(cast);
+    }
+
+    [Fact]
+    public void PipelineRespectsConfiguredMaxGapForLiveCombat()
+    {
+        var ai = new TacticalPipeline(maxGapMs: 7000);
+        Detection[] items = [Box(300), Box(360), Box(420)];
+        Assert.Empty(ai.Observe(items, 0).Recommendations);
+        Assert.NotEmpty(ai.Observe(items, 5100).Recommendations);
+        Assert.Empty(ai.Observe(items, 12200).Recommendations);
+    }
+
+    [Fact]
+    public void BorderDetectionDoesNotShadowCastableInnerTarget()
+    {
+        var ai = new TacticalPipeline();
+        Detection[] items = [Box(194, 0.95f, "ad"), Box(500, 0.75f, "ad")];
+        ai.Observe(items, 0);
+        var state = ai.Observe(items, 200);
+        var lightning = Assert.Single(state.Recommendations, r => r.Spell == "Lightning");
+        Assert.InRange(lightning.X, 240, 1040);
+        Assert.InRange(lightning.Y, 130, 510);
+    }
+
+    [Fact]
+    public async Task TacticalCombatDisablesSafelyIfPreCastDetectThrows()
+    {
+        var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
+        using var detector = new ScreenDetector(Path.Combine(root, "assets/templates"), .82);
+        using var digits = new CocDigitReader(Path.Combine(root, "assets/digits"));
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, Scalar.Black);
+        using var cardImg = Cv2.ImRead(Path.Combine(root, "tests/Clara.Tests/Vision/Fixtures/selected-lightning-live.png"));
+        using var cardRegion = new Mat(frame, new Rect(845 - 40, 615, 80, 105));
+        cardImg.CopyTo(cardRegion);
+        using var surrender = Cv2.ImRead(Path.Combine(root, "assets/templates/surrender_btn.png"));
+        using var btnRegion = new Mat(frame, new Rect(90, 520, surrender.Cols, surrender.Rows));
+        surrender.CopyTo(btnRegion);
+
+        int calls = 0;
+        var combat = new TacticalCombat(_ =>
+        {
+            if (++calls == 3) throw new InvalidOperationException("ONNX runtime failure");
+            return [Box(500, 0.9f, "ad")];
+        }, detector, digits, new StaticFrameDriver(frame), castSpells: true);
+
+        await combat.ObserveAsync(frame, CancellationToken.None);
+        await combat.ObserveAsync(frame, CancellationToken.None);
+        Assert.Equal(3, calls);
+        await combat.ObserveAsync(frame, CancellationToken.None);
+        Assert.Equal(3, calls);
+    }
+
+    private sealed class StaticFrameDriver(Mat frame) : IDeviceDriver
+    {
+        public Mat CaptureFrame() => frame.Clone();
+        public Task TapAsync(Point2D canonicalPoint, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SwipeAsync(Point2D fromCanonical, Point2D toCanonical, int durationMs, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task ZoomOutAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task SendEscapeAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DelayAsync(int milliseconds, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 }

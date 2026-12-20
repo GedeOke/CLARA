@@ -76,7 +76,7 @@ public static class Dbscan
     }
 }
 
-public sealed class TacticalPipeline
+public sealed class TacticalPipeline(long maxGapMs = 3000)
 {
     public static bool KnownBuilding(string label) => label is
         "ad" or "airsweeper" or "bombtower" or "canon" or "clancastle" or "eagle" or "inferno" or
@@ -95,7 +95,7 @@ public sealed class TacticalPipeline
 
     public TacticalState Observe(IReadOnlyList<Detection> detections, long milliseconds)
     {
-        if (_last is long last && (milliseconds <= last || milliseconds - last > 3000)) Reset();
+        if (_last is long last && (milliseconds <= last || milliseconds - last > maxGapMs)) Reset();
         _last = milliseconds;
         // Discard HUD detections in canonical 1280 x 720 frames.
         var tracks = _tracker.Update(detections.Where(d => d.Center is { X: >= 200 and <= 1110, Y: >= 105 and <= 570 })
@@ -114,6 +114,7 @@ public sealed class TacticalPipeline
             quality -= Math.Min(.3, Maps.Movement[cell] / 50 + Maps.Change[cell] / 10);
             void Offer(string name, double affinity)
             {
+                if (p.X is < 240 or > 1040 || p.Y is < 130 or > 510) return;
                 double utility = quality * affinity;
                 if (utility >= .45)
                     options.Add(new Recommendation(name, p.X, p.Y, Math.Round(utility, 3),

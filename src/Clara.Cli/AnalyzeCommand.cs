@@ -45,7 +45,7 @@ public sealed class AnalyzeCommand : Command<AnalyzeSettings>
         using var digits = new CocDigitReader(config.DigitsDirectory);
         using var screens = new ScreenDetector(config.TemplatesDirectory, config.TemplateMatchThreshold);
         var driver = settings.Live ? new Win32GpgDriver(config,new InputHumanizer()) : null;
-        var observer = new TacticalObserver(model.Detect);
+        var observer = new TacticalObserver(model.Detect, maxGapMs: Math.Max(3000, settings.Interval * 2L));
         var folder = Path.Combine(config.LogsDirectory, $"analysis-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-{Environment.ProcessId}");
         Directory.CreateDirectory(folder);
         Console.WriteLine(folder);

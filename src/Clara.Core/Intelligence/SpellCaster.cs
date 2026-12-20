@@ -102,14 +102,14 @@ public sealed class SpellCaster(IDeviceDriver driver)
             (_remaining.TryGetValue(card.Name,out int expected) && expected != card.Count))
             return false;
 
-        // Block until the UI confirms that exactly one spell was consumed.
-        _remaining[card.Name] = 0;
         if (!card.Selected) await driver.TapAsync(new Point2D(card.X,card.Y),ct);
         await driver.DelayAsync(360,ct);
         using var selected = driver.CaptureFrame();
         var ready = read(selected);
         if (ready == null || !ready.Selected || ready.Name != card.Name || ready.Count != card.Count ||
             Math.Abs(ready.X-card.X) > 8) return false;
+        // Block until the UI confirms that exactly one spell was consumed.
+        _remaining[card.Name] = 0;
         await driver.TapAsync(new Point2D(target.X,target.Y),ct);
         _pending[card.Name] = card;
         await driver.DelayAsync(450,ct);

@@ -5,10 +5,14 @@ using OpenCvSharp;
 
 namespace Clara.Core.Intelligence;
 
-public sealed class TacticalCombat(VillageDetector model, ScreenDetector screens, CocDigitReader digits,
+public sealed class TacticalCombat(Func<Mat, IReadOnlyList<Detection>> detect, ScreenDetector screens, CocDigitReader digits,
     IDeviceDriver driver, bool castSpells)
 {
-    private readonly TacticalObserver _observer = new(model.Detect);
+    public TacticalCombat(VillageDetector model, ScreenDetector screens, CocDigitReader digits,
+        IDeviceDriver driver, bool castSpells)
+        : this(model.Detect, screens, digits, driver, castSpells) { }
+
+    private readonly TacticalObserver _observer = new(detect, maxGapMs: 7000);
     private readonly SpellCaster _caster = new(driver);
     private bool _disabled;
 
@@ -65,7 +69,7 @@ public sealed class TacticalCombat(VillageDetector model, ScreenDetector screens
                 if (selecting)
                 {
                     selecting = false;
-                    if (!StillPresent(original, model.Detect(capture), Environment.TickCount64 - started))
+                    if (!StillPresent(original, detect(capture), Environment.TickCount64 - started))
                         return null;
                 }
                 var current = SpellBar.Read(capture,screens,digits).FirstOrDefault(c => c.Name == card.Name);
@@ -73,7 +77,17 @@ public sealed class TacticalCombat(VillageDetector model, ScreenDetector screens
                 return SpellBar.IsSpent(capture,card,screens,digits) ? card with { Count = 0 } : null;
             }
 
-            bool verified = await _caster.TryCastAsync(card,plan,Read,ct);
+            bool verified;
+            try
+            {
+                verified = await _caster.TryCastAsync(card,plan,Read,ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _disabled = true;
+                ClaraLog.Error("TacticalCombat","AnalysisDisabled",ex);
+                return;
+            }
             ClaraLog.Info("TacticalCombat","SpellAttempt",("name",card.Name),("before",card.Count),
                 ("verified",verified),("after",verified ? card.Count - 1 : (int?)null),("x",plan.X),("y",plan.Y),("reason",plan.Evidence));
             break;
