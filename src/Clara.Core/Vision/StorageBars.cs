@@ -7,7 +7,7 @@ public static class StorageBars
     // At 720p the last pixel can represent ~100k. Reject non-round amounts
     // even when a nearly full bar renders identically to a capped one.
     public static bool BothFull(Mat gold, Mat elixir, long g, long e) =>
-        g > 0 && e > 0 && g % 100_000 == 0 && e % 100_000 == 0 &&
+        g > 0 && e > 0 && g % 50_000 == 0 && e % 50_000 == 0 &&
         Filled(gold, true) && Filled(elixir, false);
 
     private static bool Filled(Mat bar, bool gold)

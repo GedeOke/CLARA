@@ -12,11 +12,21 @@ public sealed class EconomyPlannerTests
     [InlineData(10500000, 11000000, true, true)]
     public void BothStoragesMustBeFullToStartButNotToContinue(long gold, long elixir, bool draining, bool allowed)
     {
-        var config = DefaultConfig() with { RequireBothStoragesFullForWalls = true, EnableWallDrainMode = true };
+        var config = DefaultConfig() with { RequireBothStoragesFullForWalls = true, EnableWallDrainMode = true, EnableAutoBuildingUpgrade = false };
         bool full = gold == 11000000 && elixir == 11000000;
         var decision = EconomyPlanner.Decide(new VillageResources(gold, elixir, 100, 3, 5, full), config, draining);
         Assert.Equal(allowed ? EconomyActionKind.DumpToWall : EconomyActionKind.None, decision.Kind);
         Assert.Equal(allowed, EconomyPlanner.WallPayment(gold, elixir, 500000, config, draining, full) != ResourceCurrency.None);
+    }
+
+    [Fact]
+    public void Decide_UpgradesBuildingWhileSavingForFullStorageWalls_WhenAutoUpgradeEnabled()
+    {
+        var config = DefaultConfig() with { RequireBothStoragesFullForWalls = true, EnableAutoBuildingUpgrade = true };
+        var resources = new VillageResources(6_000_000, 5_000_000, 50_000, FreeBuilders: 3, TotalBuilders: 5, BothStoragesFull: false);
+        var decision = EconomyPlanner.Decide(resources, config);
+        Assert.Equal(EconomyActionKind.UpgradeSuggestedBuilding, decision.Kind);
+        Assert.Equal(ResourceCurrency.Gold, decision.Currency);
     }
 
     private static EconomyConfig DefaultConfig() => new()

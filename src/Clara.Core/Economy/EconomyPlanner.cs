@@ -50,40 +50,45 @@ public static class EconomyPlanner
                 : new EconomyDecision(EconomyActionKind.None, ResourceCurrency.None, "No free builders available.");
         }
 
+        var waitingForFullWallStorages = false;
         if (config.EnableWallDump)
         {
             var continuing = wallDrainActive && config.EnableWallDrainMode;
             if (config.RequireBothStoragesFullForWalls && !continuing && !resources.BothStoragesFull)
-                return new EconomyDecision(EconomyActionKind.None, ResourceCurrency.None,
-                    "Saving for walls until both Gold and Elixir bars are full.");
-            var useFloor = continuing || config.RequireBothStoragesFullForWalls;
-            var goldTrigger = useFloor
-                ? Math.Max(config.WallDrainStopGold, config.MinimumReserveGold)
-                : config.WallDumpGoldThreshold;
-            var elixirTrigger = useFloor
-                ? Math.Max(config.WallDrainStopElixir, config.MinimumReserveElixir)
-                : config.WallDumpElixirThreshold;
-
-            var goldReadyForWall = resources.Gold >= goldTrigger &&
-                                   resources.Gold > config.MinimumReserveGold;
-            var elixirReadyForWall = resources.Elixir >= elixirTrigger &&
-                                     resources.Elixir > config.MinimumReserveElixir;
-
-            if (goldReadyForWall || elixirReadyForWall)
             {
-                var goldSurplus = goldReadyForWall ? resources.Gold - config.MinimumReserveGold : -1;
-                var elixirSurplus = elixirReadyForWall ? resources.Elixir - config.MinimumReserveElixir : -1;
-                var currency = goldSurplus >= elixirSurplus ? ResourceCurrency.Gold : ResourceCurrency.Elixir;
+                waitingForFullWallStorages = true;
+            }
+            else
+            {
+                var useFloor = continuing || config.RequireBothStoragesFullForWalls;
+                var goldTrigger = useFloor
+                    ? Math.Max(config.WallDrainStopGold, config.MinimumReserveGold)
+                    : config.WallDumpGoldThreshold;
+                var elixirTrigger = useFloor
+                    ? Math.Max(config.WallDrainStopElixir, config.MinimumReserveElixir)
+                    : config.WallDumpElixirThreshold;
 
-                var reason = wallDrainActive && config.EnableWallDrainMode
-                    ? $"Draining {currency} into walls until below reserve floor."
-                    : config.RequireBothStoragesFullForWalls ? "Gold and Elixir bars full. Checking wall price."
-                    : $"Surplus {currency} above wall dump threshold.";
+                var goldReadyForWall = resources.Gold >= goldTrigger &&
+                                       resources.Gold > config.MinimumReserveGold;
+                var elixirReadyForWall = resources.Elixir >= elixirTrigger &&
+                                         resources.Elixir > config.MinimumReserveElixir;
 
-                return new EconomyDecision(
-                    EconomyActionKind.DumpToWall,
-                    currency,
-                    reason);
+                if (goldReadyForWall || elixirReadyForWall)
+                {
+                    var goldSurplus = goldReadyForWall ? resources.Gold - config.MinimumReserveGold : -1;
+                    var elixirSurplus = elixirReadyForWall ? resources.Elixir - config.MinimumReserveElixir : -1;
+                    var currency = goldSurplus >= elixirSurplus ? ResourceCurrency.Gold : ResourceCurrency.Elixir;
+
+                    var reason = wallDrainActive && config.EnableWallDrainMode
+                        ? $"Draining {currency} into walls until below reserve floor."
+                        : config.RequireBothStoragesFullForWalls ? "Gold and Elixir bars full. Checking wall price."
+                        : $"Surplus {currency} above wall dump threshold.";
+
+                    return new EconomyDecision(
+                        EconomyActionKind.DumpToWall,
+                        currency,
+                        reason);
+                }
             }
         }
 
@@ -112,6 +117,11 @@ public static class EconomyPlanner
             }
         }
 
-        return new EconomyDecision(EconomyActionKind.None, ResourceCurrency.None, "Below spend thresholds.");
+        return new EconomyDecision(
+            EconomyActionKind.None,
+            ResourceCurrency.None,
+            waitingForFullWallStorages
+                ? "Saving for walls until both Gold and Elixir bars are full."
+                : "Below spend thresholds.");
     }
 }

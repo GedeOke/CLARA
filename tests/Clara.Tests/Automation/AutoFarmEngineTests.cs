@@ -1125,6 +1125,87 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(1, engine.Stats.WatchdogRecoveries);
     }
 
+    [Fact]
+    public async Task UpgradeSelectedWallReadsPriceFromTappedRowIgnoringOutOfBoundsLowerRow()
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildHomeFrame("9500000", "9500000", "40000", "1/5"));
+        driver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 400)));
+
+        var selected = BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 400),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 612),
+            (ScreenTemplateNames.UpgradeGoldButton, 610, 560));
+        StampLabel(selected, new Rect2D(1160, 412, 98, 25), "5000");
+        StampLabel(selected, new Rect2D(745, 56, 170, 32), "9500000");
+        StampLabel(selected, new Rect2D(745, 99, 170, 32), "9500000");
+        driver.EnqueueFrame(selected);
+
+        var modal = BuildFrame(
+            (ScreenTemplateNames.WallTitle, 480, 74),
+            (ScreenTemplateNames.WallConfirm, 880, 591),
+            (ScreenTemplateNames.WallGold, 978, 631));
+        StampLabel(modal, new Rect2D(827, 630, 149, 36), "5000");
+        driver.EnqueueFrame(modal);
+
+        var after = BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56));
+        StampLabel(after, new Rect2D(745, 56, 170, 32), "9495000");
+        StampLabel(after, new Rect2D(745, 99, 170, 32), "9500000");
+        driver.EnqueueFrame(after);
+
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        var wallStep = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.CompletedWallDump, wallStep.Outcome);
+        Assert.False(wallStep.StopRun);
+        Assert.Equal(1, engine.Stats.WallsUpgraded);
+    }
+
+    [Fact]
+    public async Task TryExecuteBuildingUpgradeSkipsFalsePositiveRowAndFindsNextRow()
+    {
+        var config = CreateTestConfig() with
+        {
+            Economy = new EconomyConfig
+            {
+                EnableWallDump = false,
+                EnableAutoBuildingUpgrade = true,
+                BuildingUpgradeMinGold = 4_000_000
+            }
+        };
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildHomeFrame("6000000", "2000000", "20000", "2/5"));
+
+        var drawer = BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56));
+        Cv2.Rectangle(drawer, new Rect(1160, 130, 40, 14), Scalar.White, -1);
+        Cv2.Rectangle(drawer, new Rect(1160, 320, 40, 14), Scalar.White, -1);
+        driver.EnqueueFrame(drawer);
+
+        // First row tap yields no upgrade button; second row tap reveals UpgradeGoldButton.
+        driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.BuilderMenuHeader, 1036, 56)));
+        driver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.UpgradeGoldButton, 610, 560)));
+
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        var upgradeStep = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.CompletedBuildingUpgrade, upgradeStep.Outcome);
+        Assert.Equal(1, engine.Stats.BuildingsUpgraded);
+    }
+
     private BotConfig CreateTestConfig() => new()
     {
         TemplatesDirectory = _templatesDir,

@@ -45,6 +45,8 @@ public class VillageHudTests
         using var near = Crop("gold-chain");
         Assert.True(StorageBars.BothFull(gold, elixir, 18000000, 18000000));
         Assert.True(StorageBars.BothFull(gold, elixir, 20000000, 21500000));
+        Assert.True(StorageBars.BothFull(gold, elixir, 1750000, 2250000));
+        Assert.False(StorageBars.BothFull(gold, elixir, 1749999, 2250000));
         Assert.False(StorageBars.BothFull(near, elixir, 17832210, 18000000));
         Assert.False(StorageBars.BothFull(gold, partial, 18000000, 16000000));
         Assert.False(StorageBars.BothFull(elixir, gold, 18000000, 18000000));

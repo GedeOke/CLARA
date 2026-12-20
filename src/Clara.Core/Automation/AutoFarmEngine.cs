@@ -427,14 +427,15 @@ public sealed class AutoFarmEngine
             if (_detector.Detect(drawer).Screen != GameScreen.BuilderSuggestionMenu)
                 return StopWall("Builder menu disappeared.");
             var candidates = _detector.FindAllTemplates(drawer, ScreenTemplateNames.WallUpgradeRow,
-                searchRoi: new Rect2D(970, 90, 250, 560));
-            var row = HomeVision.Choose(candidates.Where(c => c.Bounds.Y <= 610),
-                _home?.Inspect(drawer) ?? [], "wall_row");
+                searchRoi: new Rect2D(970, 90, 250, 560)).Where(c => c.Bounds.Y <= 610).ToList();
+            var row = candidates.Count > 1
+                ? HomeVision.Choose(candidates, _home?.Inspect(drawer) ?? [], "wall_row")
+                : candidates.FirstOrDefault();
             if (row.Found)
             {
                 await TapInsideAsync(row.Bounds, ct);
                 await _driver.DelayAsync(1150, ct);
-                return await UpgradeSelectedWallAsync(ct);
+                return await UpgradeSelectedWallAsync(row.Bounds.Y, ct);
             }
             if (attempt == 3) break;
             await _driver.SwipeAsync(new Point2D(1120, 560), new Point2D(1120, 260), 320, ct);
@@ -464,12 +465,16 @@ public sealed class AutoFarmEngine
         (ReadWallNumber(frame, new Rect2D(745, 56, 170, 32)),
          ReadWallNumber(frame, new Rect2D(745, 99, 170, 32)));
 
-    private async Task<EngineStepReport> UpgradeSelectedWallAsync(CancellationToken ct)
+    private async Task<EngineStepReport> UpgradeSelectedWallAsync(int tappedRowY, CancellationToken ct)
     {
         using var selected = _driver.CaptureFrame();
-        if (_detector.Detect(selected).Screen != GameScreen.BuilderSuggestionMenu ||
-            !_detector.TryFindTemplate(selected, ScreenTemplateNames.WallUpgradeRow, out var row,
-                new Rect2D(970, 90, 250, 560)) || row.Bounds.Y > 610)
+        if (_detector.Detect(selected).Screen != GameScreen.BuilderSuggestionMenu)
+            return StopWall("Missing wall row after selection.");
+        var visibleRows = _detector.FindAllTemplates(selected, ScreenTemplateNames.WallUpgradeRow,
+            searchRoi: new Rect2D(970, 90, 250, 560)).Where(c => c.Bounds.Y <= 610).ToList();
+        var row = visibleRows.OrderBy(c => Math.Abs(c.Bounds.Y - tappedRowY))
+            .ThenByDescending(c => c.Confidence).FirstOrDefault();
+        if (!row.Found)
             return StopWall("Missing wall row after selection.");
 
         var (g, e) = WallBalances(selected);
@@ -497,8 +502,10 @@ public sealed class AutoFarmEngine
         var button = payGold ? ScreenTemplateNames.UpgradeGoldButton : ScreenTemplateNames.UpgradeElixirButton;
         var bar = new Rect2D(300, 530, 640, 118);
         // The hammer handle is red even on affordable walls. Inspect only the price line.
-        var match = HomeVision.Choose(_detector.FindAllTemplates(selected, button, searchRoi: bar),
-            _home?.Inspect(selected) ?? [], "upgrade");
+        var buttonMatches = _detector.FindAllTemplates(selected, button, searchRoi: bar);
+        var match = buttonMatches.Count > 1
+            ? HomeVision.Choose(buttonMatches, _home?.Inspect(selected) ?? [], "upgrade")
+            : buttonMatches.FirstOrDefault();
         if (!match.Found ||
             IsButtonCostUnaffordableRed(selected, new Rect2D(match.Bounds.X - 46, match.Bounds.Y + 2, 59, 13)))
             return StopWall($"Missing or unaffordable {currency} button.");
@@ -563,11 +570,14 @@ public sealed class AutoFarmEngine
                     ? wallMatch.Bounds
                     : null;
 
-                var affordableRow = FindFirstAffordableBuildingRow(currentFrame, wallBounds);
-                if (affordableRow is { } targetRow)
+                var minY = 115;
+                for (var rowAttempt = 0; rowAttempt < 3; rowAttempt++)
                 {
+                    var affordableRow = FindFirstAffordableBuildingRow(currentFrame, wallBounds, minY);
+                    if (affordableRow is not { } targetRow) break;
+
                     await TapInsideAsync(targetRow, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(650, 950), ct);
 
                     using var postRowFrame = _driver.CaptureFrame();
                     if (await TryTapCurrencyConfirmAsync(postRowFrame, currency, ct))
@@ -579,8 +589,8 @@ public sealed class AutoFarmEngine
                         return true;
                     }
 
-                    ClaraLog.Warn("Engine", "BuildingUpgradeButtonNotFound", ("currency", currency));
-                    return false;
+                    ClaraLog.Warn("Engine", "BuildingUpgradeButtonNotFound", ("currency", currency), ("rowY", targetRow.Y));
+                    minY = targetRow.Bottom + 4;
                 }
 
                 if (scrollAttempt == 0)
@@ -603,7 +613,7 @@ public sealed class AutoFarmEngine
     }
 
     // Scans Suggested/Other upgrade cards in the Buildings & Heroes drawer for the first affordable (white-cost) non-wall row.
-    public static Rect2D? FindFirstAffordableBuildingRow(Mat frame, Rect2D? excludeWallRow = null)
+    public static Rect2D? FindFirstAffordableBuildingRow(Mat frame, Rect2D? excludeWallRow = null, int startY = 115)
     {
         if (frame.Empty() || frame.Cols < 1265 || frame.Rows < 640)
         {
@@ -613,7 +623,7 @@ public sealed class AutoFarmEngine
         const int rowStep = 28;
         const int bandHeight = 44;
 
-        for (var y = 115; y <= 600; y += rowStep)
+        for (var y = Math.Max(115, startY); y <= 600; y += rowStep)
         {
             var bandCenterY = y + (bandHeight / 2);
             if (excludeWallRow is { } wall &&
@@ -1163,13 +1173,18 @@ public sealed class AutoFarmEngine
             ScreenTemplateNames.CollectorDarkBubble
         ];
 
-        var objects = _home?.Inspect(frame) ?? [];
+        if (_collectedThisVisit.Count >= bubbleTemplates.Length) return false;
+        IReadOnlyList<Detection>? objects = null;
         foreach (var bubbleTemplate in bubbleTemplates)
         {
             // One tap collects the whole resource type. Other locations immediately become stale.
             if (_collectedThisVisit.Contains(bubbleTemplate)) continue;
-            var bubble = HomeVision.Choose(_detector.FindAllTemplates(frame, bubbleTemplate,
-                searchRoi: new Rect2D(210,105,880,545)), objects, "collector");
+            var matches = _detector.FindAllTemplates(frame, bubbleTemplate,
+                searchRoi: new Rect2D(210,105,880,545));
+            if (matches.Count == 0) continue;
+            var bubble = matches.Count > 1
+                ? HomeVision.Choose(matches, objects ??= _home?.Inspect(frame) ?? [], "collector")
+                : matches[0];
             if (!bubble.Found) continue;
             _collectedThisVisit.Add(bubbleTemplate);
             await _driver.TapAsync(bubble.Bounds.Center,ct);
