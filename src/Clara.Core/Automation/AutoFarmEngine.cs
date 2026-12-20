@@ -77,6 +77,7 @@ public sealed class AutoFarmEngine
     private int _wallsDrainedInVisit;
     private readonly HashSet<string> _collectedThisVisit = [];
     private int _currentNextCount;
+    private int _consecutiveDeployFailures;
     private int _consecutiveUnknownScreens;
     private int _chestChecks;
     private int _chestTaps;
@@ -137,7 +138,7 @@ public sealed class AutoFarmEngine
         var detection = _detector.Detect(frame);
         _tactical?.Transition(detection.Screen);
 
-        if (detection.Screen != GameScreen.Unknown)
+        if (detection.Screen != GameScreen.Unknown && detection.Screen != GameScreen.HomeVillage)
         {
             _consecutiveUnknownScreens = 0;
         }
@@ -167,7 +168,7 @@ public sealed class AutoFarmEngine
             GameScreen.PickRewardPopup =>
                 await HandlePickRewardPopupAsync(cancellationToken),
             GameScreen.HomeVillage =>
-                await HandleHomeVillageAsync(frame, detection, cancellationToken),
+                await HandleHomeVillageAsync(frame, detection, now, cancellationToken),
             GameScreen.BuilderSuggestionMenu =>
                 await HandleBuilderMenuAsync(frame, cancellationToken),
             GameScreen.AttackMenu =>
@@ -269,19 +270,25 @@ public sealed class AutoFarmEngine
     private async Task<EngineStepReport> HandleHomeVillageAsync(
         Mat frame,
         ScreenDetectionResult detection,
+        DateTimeOffset now,
         CancellationToken ct)
     {
         _currentNextCount = 0;
+        _consecutiveDeployFailures = 0;
         _activeRaidInitialLoot = null;
         _pendingEconomyDecision = default;
 
-        var reading = ReadVillageResources(frame, out var attackOnly);
+        var reading = ReadVillageResources(frame, out var attackOnly, out var allMissing);
         if (_maxRaids > 0 && Stats.RaidsCompleted >= _maxRaids)
             return new EngineStepReport(EngineStepOutcome.RaidLimitReached,GameScreen.HomeVillage,
                 $"Completed {Stats.RaidsCompleted} raids and returned to the village.",true);
 
         if (reading is not { } resources)
         {
+            if (allMissing)
+                return await HandleUnknownScreenAsync(frame, now, ct);
+
+            _consecutiveUnknownScreens = 0;
             if (!attackOnly || !LastCounterAttempt(detection.Screen))
                 return await WaitForCountersAsync(detection.Screen, ct);
 
@@ -291,6 +298,7 @@ public sealed class AutoFarmEngine
             return report with { Detail = "Incomplete village HUD. Skipping upgrades and opening Attack." };
         }
 
+        _consecutiveUnknownScreens = 0;
         _readFailures = 0;
         if (await CollectResourceBubbleAsync(frame, ct))
             return new EngineStepReport(EngineStepOutcome.CollectedResource,GameScreen.HomeVillage,
@@ -833,16 +841,37 @@ public sealed class AutoFarmEngine
         _combatStartedAt = now;
         _raidLootCredited = false;
 
-        if (!await DeployFarmingArmyAsync(ct))
+        var (deployed, boundaryMissingOnly) = await DeployFarmingArmyAsync(ct);
+        if (!deployed)
         {
             _activeRaidInitialLoot = null;
             _lastValidLoot = null;
             using var current = _driver.CaptureFrame();
-            if (_detector.Detect(current).Screen == GameScreen.EnemyBaseScout)
+            if (!string.IsNullOrWhiteSpace(_config.LogsDirectory))
+            {
+                Directory.CreateDirectory(_config.LogsDirectory);
+                Cv2.ImWrite(Path.Combine(_config.LogsDirectory, $"deploy_fail_{now:yyyyMMdd_HHmmss_fff}.png"), current);
+            }
+            var currentScreen = _detector.Detect(current).Screen;
+            if (boundaryMissingOnly && ++_consecutiveDeployFailures < 3 &&
+                _currentNextCount < _config.LootFilter.MaxNextCount &&
+                currentScreen == GameScreen.EnemyBaseScout)
+            {
+                _currentNextCount++;
+                Stats.BasesSkipped++;
+                await TapInsideAsync(detection.MatchedBounds, ct);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(1150, 2100), ct);
+                return new EngineStepReport(
+                    EngineStepOutcome.SkippedEnemyBase,
+                    GameScreen.EnemyBaseScout,
+                    $"Deployment boundary unreadable ({_consecutiveDeployFailures}/3). Skipping to next base.");
+            }
+            if (currentScreen == GameScreen.EnemyBaseScout)
                 await TapInsideAsync(_config.Rois.EndBattleButton, ct);
             return new EngineStepReport(EngineStepOutcome.AbortedMatchmaking, detection.Screen,
                 "No verified deployment boundary or troop count. Stopping before another search.", true);
         }
+        _consecutiveDeployFailures = 0;
         Stats.RaidsStarted++;
 
         return new EngineStepReport(
@@ -892,7 +921,7 @@ public sealed class AutoFarmEngine
         return result;
     }
 
-    private async Task<bool> DeployFarmingArmyAsync(CancellationToken ct)
+    private async Task<(bool Deployed, bool BoundaryMissingOnly)> DeployFarmingArmyAsync(CancellationToken ct)
     {
         await _driver.ZoomOutAsync(ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(350, 500), ct);
@@ -901,12 +930,13 @@ public sealed class AutoFarmEngine
         IReadOnlyList<Point2D> points;
         for (int attempt = 1; ; attempt++)
         {
-            if (_detector.Detect(frame).Screen != GameScreen.EnemyBaseScout) return false;
+            if (_detector.Detect(frame).Screen != GameScreen.EnemyBaseScout) return (false, false);
             points = DeploymentVision.OutsideBoundary(frame);
-            if (points.Count > 0 && Enumerable.Range(0, slotCount)
-                .Any(i => ReadTroopCount(frame, GetArmySlotRect(i)) > 0)) break;
+            var hasTroops = Enumerable.Range(0, slotCount)
+                .Any(i => ReadTroopCount(frame, GetArmySlotRect(i)) > 0);
+            if (points.Count > 0 && hasTroops) break;
             ClaraLog.Warn("Combat", "DeploymentNotReady", ("attempt", attempt), ("safePoints", points.Count));
-            if (attempt >= 3) return false;
+            if (attempt >= 3) return (false, points.Count == 0 && hasTroops);
             await _driver.DelayAsync(400, ct);
             using var fresh = _driver.CaptureFrame();
             fresh.CopyTo(frame);
@@ -940,7 +970,7 @@ public sealed class AutoFarmEngine
                 await _driver.DelayAsync(_humanizer.NextDelayMs(160, 220), ct);
                 using var feedback = _driver.CaptureFrame();
                 if (_detector.Detect(feedback).Screen is not (GameScreen.EnemyBaseScout or GameScreen.ActiveCombat))
-                    return true;
+                    return (true, false);
                 feedback.CopyTo(frame);
                 var next = ReadTroopCount(frame, slot);
                 // An unchanged, increasing or impossible reading cannot authorize another batch.
@@ -949,7 +979,7 @@ public sealed class AutoFarmEngine
             }
         }
 
-        if (sent == 0) return false;
+        if (sent == 0) return (false, false);
         if (_config.Combat.DeployHeroes)
         {
             var deployed = new List<Rect2D>();
@@ -975,7 +1005,7 @@ public sealed class AutoFarmEngine
                 }
             }
         }
-        return true;
+        return (true, false);
     }
 
     // Detects desaturated greyscale troop/siege/hero cards (x0 / empty) on the battle army bar.
@@ -1175,7 +1205,7 @@ public sealed class AutoFarmEngine
     private bool LastCounterAttempt(GameScreen screen) =>
         _failureScreen == screen && _readFailures >= MaxCounterRetries - 1;
 
-    private VillageResources? ReadVillageResources(Mat frame, out bool attackOnly)
+    private VillageResources? ReadVillageResources(Mat frame, out bool attackOnly, out bool allMissing)
     {
         using var goldMat = CropSafe(frame, _config.Rois.VillageGold);
         using var elixirMat = CropSafe(frame, _config.Rois.VillageElixir);
@@ -1186,6 +1216,7 @@ public sealed class AutoFarmEngine
         var elixir = _digitReader.Inspect(elixirMat).Value;
         var dark = _digitReader.Inspect(darkMat).Value;
         var builders = _digitReader.ReadBuilderCounter(builderMat);
+        allMissing = gold == null && elixir == null && dark == null && builders == null;
         Stats.LastVillageResources = new VillageHud(gold, elixir, dark, builders?.FreeBuilders, builders?.TotalBuilders);
         var economy = _config.Economy;
         // Keep economic actions behind a complete reading. Without a builder count,

@@ -663,7 +663,6 @@ public sealed class AutoFarmEngineTests : IDisposable
     [InlineData("live", true, 10)]
     [InlineData("two", true, 2)]
     [InlineData("empty", true, 0)]
-    [InlineData("ten", false, 0)]
     public async Task DeploymentUsesCardBudgetAndStaysOutsideThinBoundary(string badge, bool boundary, int count)
     {
         var config = CreateTestConfig() with { Combat = new CombatConfig { TroopSlotCount = 1, DeployHeroes = false } };
@@ -1069,6 +1068,61 @@ public sealed class AutoFarmEngineTests : IDisposable
             ("wall_close.png",1116,72)));
         Assert.Equal(EngineStepOutcome.RecoveredFromPopup,(await engine.RunStepAsync()).Outcome);
         Assert.Equal(new Point2D(1144,90),Assert.Single(driver.Taps));
+    }
+
+    [Fact]
+    public async Task EnemyScoutWithZeroSafePointsSkipsBaseThenStopsAfterThreeConsecutiveFailures()
+    {
+        var config = CreateTestConfig() with { Combat = new CombatConfig { TroopSlotCount = 1, DeployHeroes = false } };
+        var driver = new ScriptedFakeDriver();
+        for (var i = 0; i < 15; i++) driver.EnqueueFrame(DeploymentFrame("ten", false));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/digits")));
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        var first = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.SkippedEnemyBase, first.Outcome);
+        Assert.False(first.StopRun);
+        Assert.Equal(1, engine.Stats.BasesSkipped);
+
+        var second = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.SkippedEnemyBase, second.Outcome);
+        Assert.False(second.StopRun);
+        Assert.Equal(2, engine.Stats.BasesSkipped);
+
+        var third = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.AbortedMatchmaking, third.Outcome);
+        Assert.True(third.StopRun);
+        Assert.Equal(0, engine.Stats.RaidsStarted);
+    }
+
+    [Fact]
+    public async Task HomeVillageWithAllFourCountersUnreadableRoutesToWatchdogRecovery()
+    {
+        var config = CreateTestConfig() with { MaxConsecutiveUnknownScreens = 3 };
+        var driver = new ScriptedFakeDriver();
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session));
+
+        for (var i = 0; i < 3; i++)
+            driver.EnqueueFrame(BuildFrame((ScreenTemplateNames.AttackButton, 36, 608)));
+
+        var s1 = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, s1.Outcome);
+        Assert.False(s1.StopRun);
+
+        var s2 = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, s2.Outcome);
+        Assert.False(s2.StopRun);
+
+        var s3 = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.WatchdogRecoveryTriggered, s3.Outcome);
+        Assert.False(s3.StopRun);
+        Assert.Equal(1, driver.EscapeCalls);
+        Assert.Equal(1, engine.Stats.WatchdogRecoveries);
     }
 
     private BotConfig CreateTestConfig() => new()
