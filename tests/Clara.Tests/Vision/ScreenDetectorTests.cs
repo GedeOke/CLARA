@@ -78,6 +78,7 @@ public sealed class ScreenDetectorTests : IDisposable
 
         Assert.Contains(ScreenTemplateNames.AttackButton, missing);
         Assert.Contains(ScreenTemplateNames.NextBaseButton, missing);
+        Assert.Contains(ScreenTemplateNames.WallClose, missing);
     }
 
     private static void Stamp(Mat canvas, Mat patch, int x, int y)

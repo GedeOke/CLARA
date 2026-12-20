@@ -138,7 +138,7 @@ public sealed class CocDigitReader : IDisposable
 
         var free = Digit(boxes[0]);
         var total = Digit(boxes[2]);
-        if (free == null || total is not (> 0 and <= 6) || free > total) return null;
+        if (free == null || total is not (> 0 and <= 7) || free > total) return null;
         ClaraLog.Debug("CocDigitReader", "ReadBuilders", ("free", free), ("total", total));
         return new BuilderCounterReading(free.Value, total.Value);
     }

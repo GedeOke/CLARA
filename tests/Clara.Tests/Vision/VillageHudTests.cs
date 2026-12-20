@@ -79,4 +79,12 @@ public class VillageHudTests
         using var reader = new CocDigitReader(Path.Combine(Root, "assets/digits"));
         Assert.Equal(new BuilderCounterReading(1, 5), reader.ReadBuilderCounter(crop));
     }
+
+    [Fact]
+    public void ReadBuilderCounter_AcceptsSevenBuildersForGoblinBuilder()
+    {
+        using var reader = new CocDigitReader();
+        using var roi = CocDigitReader.RenderOutlinedLabelForTest("6/7", Scalar.Black);
+        Assert.Equal(new BuilderCounterReading(6, 7), reader.ReadBuilderCounter(roi));
+    }
 }

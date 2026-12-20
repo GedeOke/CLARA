@@ -45,6 +45,7 @@ public static class ScreenTemplateNames
     public const string WallConfirm = "wall_confirm.png";
     public const string WallGold = "wall_gold.png";
     public const string WallElixir = "wall_elixir.png";
+    public const string WallClose = "wall_close.png";
     public const string WallUpgradeRow = "wall_upgrade_row.png";
     public const string UpgradeGoldButton = "upgrade_gold_btn.png";
     public const string UpgradeElixirButton = "upgrade_elixir_btn.png";
@@ -70,6 +71,7 @@ public static class ScreenTemplateNames
         WallConfirm,
         WallGold,
         WallElixir,
+        WallClose,
         UpgradeGoldButton,
         UpgradeElixirButton
     ];
@@ -177,7 +179,7 @@ public sealed class ScreenDetector : IDisposable
         // A stale wall modal still shows the village attack button. Only expose the close target.
         if (TryFindTemplate(frame, ScreenTemplateNames.WallTitle, out var wall, new Rect2D(350,68,420,47)) &&
             TryFindTemplate(frame, ScreenTemplateNames.WallConfirm, out _, new Rect2D(850,580,160,60)) &&
-            TryFindTemplate(frame, "wall_close.png", out var close, new Rect2D(1080,50,130,90)))
+            TryFindTemplate(frame, ScreenTemplateNames.WallClose, out var close, new Rect2D(1080,50,130,90)))
             return new ScreenDetectionResult(GameScreen.WallUpgradePopup,
                 Math.Min(wall.Confidence,close.Confidence),close.Bounds);
 

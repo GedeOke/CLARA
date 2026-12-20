@@ -532,8 +532,11 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
     public override async Task<int> ExecuteAsync(CommandContext context, RunSettings settings)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxRaids);
+        ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxSteps);
         if (settings.RecordFrames && settings.MaxSteps <= 0)
             throw new ArgumentException("--record-frames requires a positive --max-steps");
+        if (settings.CastSpells && settings.AiModel == null)
+            throw new ArgumentException("--cast-spells requires --ai-model.");
         ClaraLog.Info("CliCommand", "RunStart", ("config", settings.ConfigPath), ("maxSteps", settings.MaxSteps));
         ClaraBanner.Render(AnsiConsole.Console);
 
@@ -628,8 +631,6 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
             using var digitReader = new CocDigitReader(config.DigitsDirectory);
             var scheduler = new SessionScheduler(config.Session);
-            if (settings.CastSpells && settings.AiModel == null)
-                throw new ArgumentException("--cast-spells requires --ai-model.");
             using var model = settings.AiModel == null ? null : new VillageDetector(settings.AiModel);
             if (model?.IsHomeModel == true)
                 throw new ArgumentException("--ai-model expects a combat model. The home model loads automatically.");
