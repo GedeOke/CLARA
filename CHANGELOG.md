@@ -4,6 +4,12 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-21
+
+### Added
+- [Add] auto-load combat ONNX model (`assets/village.onnx`) and enable tactical spell casting by default via `CombatConfig` (`aiModelPath`, `castSpells`), bundling `models/village.onnx` in release builds
+- [Add] ZapQuake Air Defense targeting: prioritize 1 Earthquake and up to 2 Lightning spells per Air Defense location before rotating to the next Air Defense
+
 ## [1.11.2] - 2026-12-21
 
 ### Fixed

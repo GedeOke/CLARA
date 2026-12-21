@@ -246,6 +246,52 @@ public class TacticalTests
         Assert.Equal(3, calls);
     }
 
+    [Fact]
+    public void ZapQuakeTargetsAirDefenseWithEarthquakeAndRotatesAfterPerTargetCap()
+    {
+        var ai = new TacticalPipeline();
+        Detection[] ads = [Box(400, 0.90f, "ad"), Box(700, 0.80f, "ad")];
+        ai.Observe(ads, 0);
+
+        var initial = ai.Observe(ads, 200);
+        var eq = Assert.Single(initial.Recommendations, r => r.Spell == "Earthquake");
+        var zap = Assert.Single(initial.Recommendations, r => r.Spell == "Lightning");
+        Assert.Equal(421, eq.X);
+        Assert.Equal(421, zap.X);
+
+        var history = new List<(string Spell, Point Location)>
+        {
+            ("Earthquake", new Point(421, 321)),
+            ("Lightning", new Point(421, 321)),
+            ("Lightning", new Point(421, 321))
+        };
+        var next = ai.Observe(ads, 400, (spell, pt) => TacticalCombat.CanTargetLocation(history, spell, pt));
+        var nextEq = Assert.Single(next.Recommendations, r => r.Spell == "Earthquake");
+        var nextZap = Assert.Single(next.Recommendations, r => r.Spell == "Lightning");
+        Assert.Equal(721, nextEq.X);
+        Assert.Equal(721, nextZap.X);
+    }
+
+    [Fact]
+    public void CanTargetLocationEnforcesOneEarthquakeAndTwoLightningsPerAirDefense()
+    {
+        var ad1 = new Point(420, 320);
+        var ad2 = new Point(700, 320);
+        var history = new List<(string Spell, Point Location)>();
+
+        Assert.True(TacticalCombat.CanTargetLocation(history, "Earthquake", ad1));
+        history.Add(("Earthquake", ad1));
+        Assert.False(TacticalCombat.CanTargetLocation(history, "Earthquake", new Point(430, 325)));
+        Assert.True(TacticalCombat.CanTargetLocation(history, "Earthquake", ad2));
+
+        Assert.True(TacticalCombat.CanTargetLocation(history, "Lightning", ad1));
+        history.Add(("Lightning", ad1));
+        Assert.True(TacticalCombat.CanTargetLocation(history, "Lightning", new Point(425, 318)));
+        history.Add(("Lightning", ad1));
+        Assert.False(TacticalCombat.CanTargetLocation(history, "Lightning", new Point(422, 322)));
+        Assert.True(TacticalCombat.CanTargetLocation(history, "Lightning", ad2));
+    }
+
     private sealed class StaticFrameDriver(Mat frame) : IDeviceDriver
     {
         public Mat CaptureFrame() => frame.Clone();

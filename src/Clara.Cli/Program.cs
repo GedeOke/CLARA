@@ -159,6 +159,22 @@ internal static class ClaraRuntime
         var loaded = BotConfigLoader.LoadOrCreateDefault(resolvedPath);
         return ClaraPathResolver.AnchorConfigDirectories(loaded, ExeDirectory);
     }
+
+    public static string? ResolveCombatModelPath(string? cliAiModel, BotConfig config)
+    {
+        if (!string.IsNullOrWhiteSpace(cliAiModel))
+            return cliAiModel;
+        if (string.IsNullOrWhiteSpace(config.Combat.AiModelPath))
+            return null;
+
+        string[] candidates =
+        [
+            ResolvePath(config.Combat.AiModelPath),
+            Path.Combine(ExeDirectory, "models", "village.onnx"),
+            Path.Combine(Environment.CurrentDirectory, "models", "village.onnx")
+        ];
+        return candidates.FirstOrDefault(File.Exists);
+    }
 }
 
 internal static class InteractiveLauncher
@@ -535,12 +551,13 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxSteps);
         if (settings.RecordFrames && settings.MaxSteps <= 0)
             throw new ArgumentException("--record-frames requires a positive --max-steps");
-        if (settings.CastSpells && settings.AiModel == null)
-            throw new ArgumentException("--cast-spells requires --ai-model.");
         ClaraLog.Info("CliCommand", "RunStart", ("config", settings.ConfigPath), ("maxSteps", settings.MaxSteps));
         ClaraBanner.Render(AnsiConsole.Console);
 
         var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
+        var combatModelPath = ClaraRuntime.ResolveCombatModelPath(settings.AiModel, config);
+        if (settings.CastSpells && combatModelPath == null)
+            throw new ArgumentException("--cast-spells requires --ai-model or an available combat ONNX model.");
 
         if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck)
         {
@@ -631,10 +648,13 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
             using var digitReader = new CocDigitReader(config.DigitsDirectory);
             var scheduler = new SessionScheduler(config.Session);
-            using var model = settings.AiModel == null ? null : new VillageDetector(settings.AiModel);
+            var castSpells = settings.CastSpells || config.Combat.CastSpells;
+            using var model = combatModelPath == null ? null : new VillageDetector(combatModelPath);
             if (model?.IsHomeModel == true)
                 throw new ArgumentException("--ai-model expects a combat model. The home model loads automatically.");
-            var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,settings.CastSpells);
+            if (combatModelPath == null && !string.IsNullOrWhiteSpace(config.Combat.AiModelPath))
+                ClaraLog.Warn("RunCommand", "CombatModelNotFound", ("configured", config.Combat.AiModelPath));
+            var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,castSpells);
             using var home = HomeVision.Load(Path.Combine(config.TemplatesDirectory, "..", "home.onnx"));
             var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler,
                 tactical: tactical, maxRaids: settings.MaxRaids, home: home);
@@ -645,14 +665,17 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 ("title", window.Title),
                 ("width", window.ClientScreenBounds.Width),
                 ("height", window.ClientScreenBounds.Height),
-                ("f10Registered", hotkey.IsRegistered));
+                ("f10Registered", hotkey.IsRegistered),
+                ("tacticalModel", combatModelPath ?? "disabled"),
+                ("castSpells", tactical != null && castSpells));
 
             AnsiConsole.MarkupLine(
-                "[green]Attached to window[/] '{0}' ({1}x{2}). Global F10 kill-switch: [yellow]{3}[/].",
+                "[green]Attached to window[/] '{0}' ({1}x{2}). Global F10 kill-switch: [yellow]{3}[/]. Tactical AI: [yellow]{4}[/].",
                 Markup.Escape(window.Title),
                 window.ClientScreenBounds.Width,
                 window.ClientScreenBounds.Height,
-                hotkey.IsRegistered ? "active" : "unavailable (use Ctrl+C)");
+                hotkey.IsRegistered ? "active" : "unavailable (use Ctrl+C)",
+                tactical == null ? "off" : (castSpells ? "on (auto-spells)" : "observe-only"));
 
             var step = 0;
             EngineStepReport lastReport = new(EngineStepOutcome.UnknownScreenWaiting, GameScreen.Unknown, "Starting...");
