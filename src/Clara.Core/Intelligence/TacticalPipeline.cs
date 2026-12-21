@@ -93,7 +93,8 @@ public sealed class TacticalPipeline(long maxGapMs = 3000)
         _last = null;
     }
 
-    public TacticalState Observe(IReadOnlyList<Detection> detections, long milliseconds)
+    public TacticalState Observe(IReadOnlyList<Detection> detections, long milliseconds,
+        Func<string, Point, bool>? canTarget = null)
     {
         if (_last is long last && (milliseconds <= last || milliseconds - last > maxGapMs)) Reset();
         _last = milliseconds;
@@ -115,12 +116,17 @@ public sealed class TacticalPipeline(long maxGapMs = 3000)
             void Offer(string name, double affinity)
             {
                 if (p.X is < 240 or > 1040 || p.Y is < 130 or > 510) return;
+                if (canTarget != null && !canTarget(name, p)) return;
                 double utility = quality * affinity;
                 if (utility >= .45)
                     options.Add(new Recommendation(name, p.X, p.Y, Math.Round(utility, 3),
                         $"{t.Item.Label} #{t.Id}, confidence {t.Item.Confidence:F2}, consecutive {t.StrongHits}", t.Id));
             }
-            if (t.Item.Label == "ad") Offer("Lightning", 1);
+            if (t.Item.Label == "ad")
+            {
+                Offer("Earthquake", 1.02);
+                Offer("Lightning", 1);
+            }
             if (t.Item.Label is "inferno" or "scattershot" or "eagle") Offer("Freeze", .95);
             if (clustered.Contains(t.Id)) Offer("Earthquake", .85);
         }

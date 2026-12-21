@@ -132,6 +132,8 @@ public sealed record CombatConfig
     public int PickRewardCardIndex { get; init; } = 1;
     public int EarlyEndBattleIdleSeconds { get; init; } = 10;
     public int MaxBattleDurationSeconds { get; init; } = 150;
+    public string AiModelPath { get; init; } = "assets/village.onnx";
+    public bool CastSpells { get; init; } = true;
 }
 
 public sealed record SessionConfig

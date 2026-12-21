@@ -47,6 +47,10 @@ try {
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "config") | Out-Null
     Copy-Item (Join-Path $repoRoot "config\appsettings.json") (Join-Path $releaseDir "config\appsettings.json") -Force
     Copy-Item (Join-Path $repoRoot "assets") (Join-Path $releaseDir "assets") -Recurse -Force
+    $combatModel = Join-Path $repoRoot "models\village.onnx"
+    if (Test-Path $combatModel) {
+        Copy-Item $combatModel (Join-Path $releaseDir "assets\village.onnx") -Force
+    }
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "docs") | Out-Null
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "scripts") | Out-Null
     Copy-Item (Join-Path $repoRoot "scripts/export-village.py") (Join-Path $releaseDir "scripts/export-village.py")

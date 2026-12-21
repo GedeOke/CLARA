@@ -11,7 +11,8 @@ public sealed class TacticalObserver(Func<Mat, IReadOnlyList<Detection>> detect,
     public void Reset() => _pipeline.Reset();
     public SpatialMaps Maps => _pipeline.Maps;
 
-    public TacticalState Analyze(Mat frame, GameScreen screen, long milliseconds)
+    public TacticalState Analyze(Mat frame, GameScreen screen, long milliseconds,
+        Func<string, Point, bool>? canTarget = null)
     {
         var battle = screen is GameScreen.ActiveCombat or GameScreen.EnemyBaseScout;
         if (!battle || screen == GameScreen.EnemyBaseScout && _previous != screen)
@@ -20,7 +21,7 @@ public sealed class TacticalObserver(Func<Mat, IReadOnlyList<Detection>> detect,
         if (!battle) return new TacticalState([], [], []);
         if (frame.Width != 1280 || frame.Height != 720)
             throw new ArgumentException("Expected a canonical 1280 x 720 capture.");
-        return _pipeline.Observe(detect(frame), milliseconds);
+        return _pipeline.Observe(detect(frame), milliseconds, canTarget);
     }
 
     public static GameScreen Classify(Mat frame, ScreenDetector screens)
