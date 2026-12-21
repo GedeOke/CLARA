@@ -51,6 +51,13 @@ try {
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "scripts") | Out-Null
     Copy-Item (Join-Path $repoRoot "scripts/export-village.py") (Join-Path $releaseDir "scripts/export-village.py")
     Copy-Item (Join-Path $repoRoot "scripts/train-home.py") (Join-Path $releaseDir "scripts/train-home.py")
+    Copy-Item (Join-Path $repoRoot "scripts/home_data.py") (Join-Path $releaseDir "scripts/home_data.py")
+    Copy-Item (Join-Path $repoRoot "scripts/pack_home.py") (Join-Path $releaseDir "scripts/pack_home.py")
+    Copy-Item (Join-Path $repoRoot "scripts/test_home_data.py") (Join-Path $releaseDir "scripts/test_home_data.py")
+    New-Item -ItemType Directory -Force (Join-Path $releaseDir "datasets/home") | Out-Null
+    foreach ($name in "README.md", "annotations.jsonl") {
+        Copy-Item (Join-Path $repoRoot "datasets/home/$name") (Join-Path $releaseDir "datasets/home/$name")
+    }
     Copy-Item (Join-Path $repoRoot "docs/tactical-ai.md") (Join-Path $releaseDir "docs/tactical-ai.md")
     Copy-Item (Join-Path $repoRoot "docs/examples") (Join-Path $releaseDir "docs/examples") -Recurse -Force
     Copy-Item (Join-Path $repoRoot "README.md") (Join-Path $releaseDir "README.md") -Force

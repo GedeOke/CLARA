@@ -1,0 +1,42 @@
+# CLARA Home dataset
+
+These are local, manually annotated 1280 × 720 Google Play Games recordings of one village. The repository and app release contain coordinates and hashes only. The separate private archive includes the source screenshots. It may reveal player names, balances and account UI. Keep it local.
+
+## Annotation contract
+
+Each line of `annotations.jsonl` contains the PNG path relative to the project root, SHA-256, session group, split, evaluation area and boxes. The area uses left, top, right and bottom coordinates with the last two excluded. A box uses class ID, center X, center Y, width and height in pixels. Training uses sampled positives and background patches. Some objects outside the sampled areas remain unlabeled. These are sparse labels, so treating the rest of each frame as exhaustive negatives can introduce errors.
+
+| ID | Label | What to mark |
+|---|---|---|
+| 0 | wall_row | Wall text and count in the Builder list |
+| 1 | upgrade | Whole hammer payment button for Gold or Elixir |
+| 2 | collector | Resource collection bubble above a collector |
+| 3 | storage | Gold or Elixir storage building, including low fill states |
+| 4 | wall | Visible local span of a continuous wall |
+
+| Split | Frames | Groups | Row | Upgrade | Collector | Storage | Wall |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Train | 16 | 14 | 2 | 4 | 78 | 54 | 120 |
+| Validation | 3 | 2 | 1 | 0 | 33 | 18 | 20 |
+| Test | 13 | 3 | 8 | 14 | 42 | 37 | 44 |
+
+Groups represent recording runs. Visually similar controls repeat because the game uses a fixed HUD. There are no positive upgrade buttons in validation. Check the packaged button fixture and report the held-out results independently. Split integrity checks reject reused hashes, shared groups and pairs across splits whose central 128 × 72 RGB thumbnails have mean absolute difference below 8. This catches close copies but cannot establish independence across villages.
+
+## Local workflow
+
+Extract the private archive into an empty folder. Run these commands from its root using Python 3.12 on Windows. Training uses the CPU. Supply an existing home ONNX as the baseline when comparing models.
+
+```powershell
+python -m venv .venv
+.venv/Scripts/python -m pip install torch==2.5.1 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.2.1
+.venv/Scripts/python scripts/test_home_data.py
+.venv/Scripts/python scripts/pack_home.py
+.venv/Scripts/python scripts/train-home.py --output logs/compact.onnx
+.venv/Scripts/python scripts/train-home.py --wide --output logs/wide.onnx
+.venv/Scripts/python scripts/home_data.py logs/compact.onnx logs/wide.onnx --split val --verbose
+```
+
+Choose a candidate on validation before using `--split test`. Keep the test partition out of training and model selection. Collect a fresh test group if using these frames to correct training errors. To export a new private archive, pass `--zip logs/private-dataset.zip` to `scripts/pack_home.py`. The packer refuses to overwrite an existing archive.
+
+The evaluator uses RGB letterboxing, confidence 0.8, class-wise NMS at 0.45 and one-to-one matching at IoU ≥ 0.5. Within each evaluation area it counts missed objects, false alarms and duplicates. Wall spans have no unique partition. Their metric is the proportion of annotated points covered by a predicted wall box. This does not measure false positive wall spans. Manual annotation can miss obscured buildings. No score below establishes reliability on another village, another game language or a changed interface.
+
