@@ -4,6 +4,17 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.2] - 2026-12-21
+
+### Fixed
+- [Hotfix] prevent spell lockout on pre-cast abort, fix combat tracker staleness resets, filter out-of-bounds targets before DistinctBy, and guard pre-cast ONNX detection errors
+- [Hotfix] skip enemy bases with unreadable deployment boundaries (up to 2 consecutive) instead of aborting, and recover obscured home HUD via watchdog Escape
+- [Hotfix] align selected wall row price reads, relax StorageBars full check to 50k increments, gate HomeVision inference on multi-match ambiguity, allow auto building upgrades while saving for full-storage walls, and retry false-positive building rows
+- [Hotfix] pad border crops in `train-home.py` via `home_data.crop_patch`
+
+### Changed
+- [Update] support 7 builders (Goblin Builder), register `wall_close.png` in `CoreTemplates`, and validate CLI `--max-steps` / `--cast-spells` flags early
+
 ## [1.11.1] - 2026-12-17
 
 ### Fixed
