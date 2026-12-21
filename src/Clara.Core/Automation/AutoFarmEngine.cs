@@ -1,4 +1,5 @@
 using Clara.Core.Config;
+using Clara.Core.Intelligence;
 using Clara.Core.Drivers;
 using Clara.Core.Economy;
 using Clara.Core.Humanizer;
@@ -18,6 +19,7 @@ public enum EngineStepOutcome
     PausedStorageFull,
     OpeningBuilderMenu,
     CompletedWallDump,
+    WallUpgradeStopped,
     CompletedBuildingUpgrade,
     ClosedBuilderMenu,
     OpeningAttackMenu,
@@ -31,18 +33,27 @@ public enum EngineStepOutcome
     SurrenderedEarlyForEfficiency,
     ReturnedHome,
     UnknownScreenWaiting,
-    WatchdogRecoveryTriggered
+    WatchdogRecoveryTriggered,
+    WaitingForRewardChest,
+    WaitingForVillage,
+    RaidLimitReached,
+    CollectedResource
 }
 
 public readonly record struct EngineStepReport(
     EngineStepOutcome Outcome,
     GameScreen DetectedScreen,
-    string Detail);
+    string Detail,
+    bool StopRun = false);
 
 public sealed class AutoFarmEngine
 {
     private const int CombatPollIntervalSeconds = 2;
     private const int MaxCloudWaitSteps = 25;
+    private const int MaxCounterRetries = 3;
+    private int _readFailures;
+    private GameScreen _failureScreen;
+    private EnemyLoot? _lastValidLoot;
 
     private readonly BotConfig _config;
     private readonly IDeviceDriver _driver;
@@ -51,6 +62,8 @@ public sealed class AutoFarmEngine
     private readonly InputHumanizer _humanizer;
     private readonly SessionScheduler _scheduler;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly TacticalCombat? _tactical;
+    private readonly int _maxRaids;
 
     private EconomyDecision _pendingEconomyDecision = new(EconomyActionKind.None, ResourceCurrency.None, string.Empty);
     private EnemyLoot? _activeRaidInitialLoot;
@@ -60,9 +73,15 @@ public sealed class AutoFarmEngine
     private bool _raidLootCredited;
     private bool _skipBuilderUntilNextRaid;
     private bool _wallDrainActive;
+    private readonly HomeVision? _home;
     private int _wallsDrainedInVisit;
+    private readonly HashSet<string> _collectedThisVisit = [];
     private int _currentNextCount;
+    private int _consecutiveDeployFailures;
     private int _consecutiveUnknownScreens;
+    private int _chestChecks;
+    private int _chestTaps;
+    private bool _awaitVillageRewards;
     private int _consecutiveCloudSteps;
     private int _stepSequence;
 
@@ -73,8 +92,15 @@ public sealed class AutoFarmEngine
         CocDigitReader digitReader,
         InputHumanizer humanizer,
         SessionScheduler scheduler,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        TacticalCombat? tactical = null,
+        int maxRaids = 0,
+        HomeVision? home = null)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxRaids);
+        _maxRaids = maxRaids;
+        _home = home;
+        _tactical = tactical;
         _config = config;
         _driver = driver;
         _detector = detector;
@@ -110,8 +136,9 @@ public sealed class AutoFarmEngine
 
         using var frame = _driver.CaptureFrame();
         var detection = _detector.Detect(frame);
+        _tactical?.Transition(detection.Screen);
 
-        if (detection.Screen != GameScreen.Unknown)
+        if (detection.Screen != GameScreen.Unknown && detection.Screen != GameScreen.HomeVillage)
         {
             _consecutiveUnknownScreens = 0;
         }
@@ -121,14 +148,27 @@ public sealed class AutoFarmEngine
             _consecutiveCloudSteps = 0;
         }
 
+        if (detection.Screen != GameScreen.RewardChest && detection.Screen != GameScreen.Unknown)
+        {
+            _chestChecks = 0;
+            _chestTaps = 0;
+        }
+        if (_awaitVillageRewards && detection.Screen == GameScreen.HomeVillage)
+        {
+            _awaitVillageRewards = false;
+            await _driver.DelayAsync(1600, cancellationToken);
+            return new EngineStepReport(EngineStepOutcome.WaitingForVillage, detection.Screen,
+                "Waiting for post-battle rewards before opening Attack.");
+        }
         var report = detection.Screen switch
         {
-            GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
+            GameScreen.RewardChest => await HandleRewardChestAsync(frame, cancellationToken),
+            GameScreen.WallUpgradePopup or GameScreen.ChestResult or GameScreen.StarBonusPopup or GameScreen.DisconnectPopup or GameScreen.MaintenancePopup or GameScreen.UnderAttackPopup =>
                 await HandlePopupAsync(detection, cancellationToken),
             GameScreen.PickRewardPopup =>
                 await HandlePickRewardPopupAsync(cancellationToken),
             GameScreen.HomeVillage =>
-                await HandleHomeVillageAsync(frame, detection, cancellationToken),
+                await HandleHomeVillageAsync(frame, detection, now, cancellationToken),
             GameScreen.BuilderSuggestionMenu =>
                 await HandleBuilderMenuAsync(frame, cancellationToken),
             GameScreen.AttackMenu =>
@@ -157,12 +197,34 @@ public sealed class AutoFarmEngine
         return report;
     }
 
+    private async Task<EngineStepReport> HandleRewardChestAsync(Mat frame, CancellationToken ct)
+    {
+        var ready = _detector.TryFindTemplate(frame, "chest_tap.png", out _, new Rect2D(500, 75, 360, 190)) &&
+                    _detector.TryFindTemplate(frame, "chest_key.png", out _, new Rect2D(500, 535, 360, 170));
+        if (++_chestChecks >= 15 || (ready && _chestTaps >= 5))
+            return new EngineStepReport(EngineStepOutcome.WaitingForRewardChest, GameScreen.RewardChest,
+                "Reward chest did not clear. Stopping without further input.", true);
+        if (ready)
+        {
+            _chestTaps++;
+            await _driver.TapAsync(new Point2D(680, 380), ct);
+        }
+        await _driver.DelayAsync(ready ? 1200 : 750, ct);
+        return new EngineStepReport(EngineStepOutcome.WaitingForRewardChest, GameScreen.RewardChest,
+            ready ? $"Tapped prompted reward chest ({_chestTaps})." : "Waiting for reward chest animation.");
+    }
+
     private async Task<EngineStepReport> HandlePopupAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
-        await TapInsideAsync(detection.MatchedBounds, ct);
+        if (detection.Screen is GameScreen.StarBonusPopup or GameScreen.ChestResult or GameScreen.WallUpgradePopup)
+        {
+            await _driver.TapAsync(detection.MatchedBounds.Center, ct);
+            _awaitVillageRewards = false;
+        }
+        else await TapInsideAsync(detection.MatchedBounds, ct);
         Stats.PopupsRecovered++;
 
-        var delayMs = detection.Screen == GameScreen.DisconnectPopup
+        var delayMs = detection.Screen is GameScreen.DisconnectPopup or GameScreen.StarBonusPopup or GameScreen.ChestResult or GameScreen.WallUpgradePopup
             ? _humanizer.NextDelayMs(1800, 3200)
             : _humanizer.NextDelayMs(8000, 14000);
         await _driver.DelayAsync(delayMs, ct);
@@ -175,6 +237,13 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> HandlePickRewardPopupAsync(CancellationToken ct)
     {
+        // The banner can appear a second before the cards. Recheck before tapping.
+        await _driver.DelayAsync(_humanizer.NextDelayMs(1100, 1400), ct);
+        using var ready = _driver.CaptureFrame();
+        if (_detector.Detect(ready).Screen != GameScreen.PickRewardPopup)
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting,
+                GameScreen.PickRewardPopup, "Reward screen changed before selection.");
+
         var cardRoi = _config.Combat.PickRewardCardIndex switch
         {
             0 => _config.Rois.PickRewardLeftCard,
@@ -183,32 +252,63 @@ public sealed class AutoFarmEngine
         };
 
         await TapInsideAsync(cardRoi, ct);
+        await _driver.DelayAsync(_humanizer.NextDelayMs(850, 1200), ct);
+        using var after = _driver.CaptureFrame();
+        var next = _detector.Detect(after).Screen;
+        if (next is not (GameScreen.ActiveCombat or GameScreen.BattleEndSummary or GameScreen.HomeVillage))
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting,
+                GameScreen.PickRewardPopup, "Reward selection not yet confirmed.");
+
         Stats.PopupsRecovered++;
-        await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
 
         return new EngineStepReport(
             EngineStepOutcome.RecoveredFromPopup,
             GameScreen.PickRewardPopup,
-            $"Claimed Pick a Reward card #{_config.Combat.PickRewardCardIndex}.");
+            $"Reward popup closed after selecting card index {_config.Combat.PickRewardCardIndex}.");
     }
 
     private async Task<EngineStepReport> HandleHomeVillageAsync(
         Mat frame,
         ScreenDetectionResult detection,
+        DateTimeOffset now,
         CancellationToken ct)
     {
         _currentNextCount = 0;
+        _consecutiveDeployFailures = 0;
         _activeRaidInitialLoot = null;
+        _pendingEconomyDecision = default;
 
-        await CollectResourceBubblesAsync(frame, ct);
+        var reading = ReadVillageResources(frame, out var attackOnly, out var allMissing);
+        if (_maxRaids > 0 && Stats.RaidsCompleted >= _maxRaids)
+            return new EngineStepReport(EngineStepOutcome.RaidLimitReached,GameScreen.HomeVillage,
+                $"Completed {Stats.RaidsCompleted} raids and returned to the village.",true);
 
-        var resources = ReadVillageResources(frame);
-        Stats.LastVillageResources = resources;
+        if (reading is not { } resources)
+        {
+            if (allMissing)
+                return await HandleUnknownScreenAsync(frame, now, ct);
+
+            _consecutiveUnknownScreens = 0;
+            if (!attackOnly || !LastCounterAttempt(detection.Screen))
+                return await WaitForCountersAsync(detection.Screen, ct);
+
+            _readFailures = 0;
+            _wallDrainActive = false;
+            var report = await OpenAttackMenuAsync(detection, ct);
+            return report with { Detail = "Incomplete village HUD. Skipping upgrades and opening Attack." };
+        }
+
+        _consecutiveUnknownScreens = 0;
+        _readFailures = 0;
+        if (await CollectResourceBubbleAsync(frame, ct))
+            return new EngineStepReport(EngineStepOutcome.CollectedResource,GameScreen.HomeVillage,
+                "Collected resource. Refreshing village before further input.");
+
 
         var economyDecision = EconomyPlanner.Decide(resources, _config.Economy, _wallDrainActive);
         if (_config.Economy.EnableWallDrainMode)
         {
-            if (economyDecision.Kind == EconomyActionKind.DumpToWall)
+            if (!_skipBuilderUntilNextRaid && economyDecision.Kind == EconomyActionKind.DumpToWall)
             {
                 _wallDrainActive = true;
             }
@@ -247,12 +347,11 @@ public sealed class AutoFarmEngine
                     "EconomyPlanner",
                     "BuilderSkippedCooldown",
                     ("decision", economyDecision.Kind),
-                    ("reason", "Previous builder action found no affordable upgrade; proceeding to attack."));
+                    ("reason", "Builder visit finished. Proceeding to attack."));
             }
             else
             {
                 _pendingEconomyDecision = economyDecision;
-                _wallsDrainedInVisit = 0;
                 await TapInsideAsync(_config.Rois.BuilderIconButton, ct);
                 await _driver.DelayAsync(_humanizer.NextDelayMs(550, 950), ct);
                 return new EngineStepReport(
@@ -262,6 +361,14 @@ public sealed class AutoFarmEngine
             }
         }
 
+        var opening = await OpenAttackMenuAsync(detection, ct);
+        return economyDecision.Kind == EconomyActionKind.None
+            ? opening with { Detail = $"{economyDecision.Reason} Opening attack menu." }
+            : opening;
+    }
+
+    private async Task<EngineStepReport> OpenAttackMenuAsync(ScreenDetectionResult detection, CancellationToken ct)
+    {
         await TapInsideAsync(detection.MatchedBounds, ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(500, 850), ct);
         return new EngineStepReport(
@@ -276,30 +383,8 @@ public sealed class AutoFarmEngine
         _pendingEconomyDecision = new EconomyDecision(EconomyActionKind.None, ResourceCurrency.None, string.Empty);
 
         if (decision.Kind == EconomyActionKind.DumpToWall)
-        {
-            if (await TryExecuteWallDumpAsync(frame, decision.Currency, ct))
-            {
-                _skipBuilderUntilNextRaid = false;
-                _wallsDrainedInVisit++;
-
-                // In WallDrainMode, keep chaining walls inside the already-open drawer until resources drain or visit cap hits.
-                if (_config.Economy.EnableWallDrainMode &&
-                    _wallDrainActive &&
-                    _wallsDrainedInVisit < Math.Max(1, _config.Economy.MaxWallsPerDrainSession))
-                {
-                    _pendingEconomyDecision = decision;
-                }
-
-                return new EngineStepReport(
-                    EngineStepOutcome.CompletedWallDump,
-                    GameScreen.BuilderSuggestionMenu,
-                    $"Upgraded wall using {decision.Currency}.");
-            }
-
-            _wallDrainActive = false;
-            _skipBuilderUntilNextRaid = true;
-        }
-        else if (decision.Kind == EconomyActionKind.UpgradeSuggestedBuilding)
+            return await UpgradeWallAsync(frame, ct);
+        if (decision.Kind == EconomyActionKind.UpgradeSuggestedBuilding)
         {
             if (await TryExecuteBuildingUpgradeAsync(frame, decision.Currency, ct))
             {
@@ -322,64 +407,145 @@ public sealed class AutoFarmEngine
             "Closed builder menu.");
     }
 
-    private async Task<bool> TryExecuteWallDumpAsync(Mat initialFrame, ResourceCurrency currency, CancellationToken ct)
+    private EngineStepReport StopWall(string reason)
     {
-        Mat? scrolledFrame = null;
-        try
+        _skipBuilderUntilNextRaid = true;
+        _wallDrainActive = false;
+        return new EngineStepReport(EngineStepOutcome.WallUpgradeStopped,
+            GameScreen.BuilderSuggestionMenu, reason, true);
+    }
+
+    private async Task<EngineStepReport> UpgradeWallAsync(Mat initial, CancellationToken ct)
+    {
+        var policy = _config.Economy;
+        if (!policy.EnableWallDump || _wallsDrainedInVisit >= policy.MaxWallsPerDrainSession)
+            return await FinishWallsAsync("Wall limit reached.", ct);
+
+        using var drawer = initial.Clone();
+        for (int attempt = 0; attempt < 4; attempt++)
         {
-            var currentFrame = initialFrame;
-            for (var scrollAttempt = 0; scrollAttempt < 3; scrollAttempt++)
+            if (_detector.Detect(drawer).Screen != GameScreen.BuilderSuggestionMenu)
+                return StopWall("Builder menu disappeared.");
+            var candidates = _detector.FindAllTemplates(drawer, ScreenTemplateNames.WallUpgradeRow,
+                searchRoi: new Rect2D(970, 90, 250, 560)).Where(c => c.Bounds.Y <= 610).ToList();
+            var row = candidates.Count > 1
+                ? HomeVision.Choose(candidates, _home?.Inspect(drawer) ?? [], "wall_row")
+                : candidates.FirstOrDefault();
+            if (row.Found)
             {
-                if (_detector.TryFindTemplate(currentFrame, ScreenTemplateNames.WallUpgradeRow, out var wallRow))
-                {
-                    await TapInsideAsync(wallRow.Bounds, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
-
-                    // Re-capture after tapping Wall x so the newly opened bottom-bar upgrade buttons are visible.
-                    using var postWallFrame = _driver.CaptureFrame();
-                    if (await TryTapCurrencyConfirmAsync(postWallFrame, currency, ct))
-                    {
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
-
-                        // On real game frames, inspect the "Upgrade Wall to Level X?" modal before tapping Confirm so red-cost buttons never trigger Spend Gems.
-                        if (HasRealFrameVariance(postWallFrame))
-                        {
-                            using var modalFrame = _driver.CaptureFrame();
-                            if (IsButtonCostUnaffordableRed(modalFrame, _config.Rois.UpgradeConfirmButton))
-                            {
-                                ClaraLog.Info("Engine", "WallUpgradeModalUnaffordableRed", ("currency", currency));
-                                await TapInsideAsync(_config.Rois.UpgradeModalCloseButton, ct);
-                                await _driver.DelayAsync(_humanizer.NextDelayMs(350, 550), ct);
-                                return false;
-                            }
-                        }
-
-                        await TapInsideAsync(_config.Rois.UpgradeConfirmButton, ct);
-                        Stats.WallsUpgraded++;
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(450, 800), ct);
-                        return true;
-                    }
-
-                    ClaraLog.Warn("Engine", "WallUpgradeButtonNotFound", ("currency", currency));
-                    return false;
-                }
-
-                if (scrollAttempt < 2)
-                {
-                    await _driver.SwipeAsync(new Point2D(1120, 560), new Point2D(1120, 260), 320, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(350, 550), ct);
-                    scrolledFrame?.Dispose();
-                    scrolledFrame = _driver.CaptureFrame();
-                    currentFrame = scrolledFrame;
-                }
+                await TapInsideAsync(row.Bounds, ct);
+                await _driver.DelayAsync(1150, ct);
+                return await UpgradeSelectedWallAsync(row.Bounds.Y, ct);
             }
+            if (attempt == 3) break;
+            await _driver.SwipeAsync(new Point2D(1120, 560), new Point2D(1120, 260), 320, ct);
+            await _driver.DelayAsync(950, ct);
+            using var next = _driver.CaptureFrame();
+            next.CopyTo(drawer);
+        }
+        return await FinishWallsAsync("No wall available.", ct);
+    }
 
-            return false;
-        }
-        finally
+    private async Task<EngineStepReport> FinishWallsAsync(string reason, CancellationToken ct)
+    {
+        _wallDrainActive = false;
+        _skipBuilderUntilNextRaid = true;
+        await TapInsideAsync(_config.Rois.BuilderMenuCloseButton, ct);
+        await _driver.DelayAsync(700, ct);
+        return new EngineStepReport(EngineStepOutcome.ClosedBuilderMenu, GameScreen.BuilderSuggestionMenu, reason);
+    }
+
+    private long? ReadWallNumber(Mat frame, Rect2D roi)
+    {
+        using var crop = CropSafe(frame, roi);
+        return _digitReader.Inspect(crop).Value;
+    }
+
+    private (long? Gold, long? Elixir) WallBalances(Mat frame) =>
+        (ReadWallNumber(frame, new Rect2D(745, 56, 170, 32)),
+         ReadWallNumber(frame, new Rect2D(745, 99, 170, 32)));
+
+    private async Task<EngineStepReport> UpgradeSelectedWallAsync(int tappedRowY, CancellationToken ct)
+    {
+        using var selected = _driver.CaptureFrame();
+        if (_detector.Detect(selected).Screen != GameScreen.BuilderSuggestionMenu)
+            return StopWall("Missing wall row after selection.");
+        var visibleRows = _detector.FindAllTemplates(selected, ScreenTemplateNames.WallUpgradeRow,
+            searchRoi: new Rect2D(970, 90, 250, 560)).Where(c => c.Bounds.Y <= 610).ToList();
+        var row = visibleRows.OrderBy(c => Math.Abs(c.Bounds.Y - tappedRowY))
+            .ThenByDescending(c => c.Confidence).FirstOrDefault();
+        if (!row.Found)
+            return StopWall("Missing wall row after selection.");
+
+        var (g, e) = WallBalances(selected);
+        var quote = ReadWallNumber(selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
+        if (g is not long gold || e is not long elixir || quote is not long price || price <= 0)
+            return StopWall($"Uncertain wall quote or balance G={g} E={e} price={quote}.");
+
+        var config = _config.Economy;
+        bool firstWall = _wallsDrainedInVisit == 0;
+        bool full = false;
+        if (config.RequireBothStoragesFullForWalls && firstWall)
         {
-            scrolledFrame?.Dispose();
+            using var goldBar = CropSafe(selected, new Rect2D(745, 56, 170, 32));
+            using var elixirBar = CropSafe(selected, new Rect2D(745, 99, 170, 32));
+            full = gold == Stats.LastVillageResources.Gold && elixir == Stats.LastVillageResources.Elixir &&
+                StorageBars.BothFull(goldBar, elixirBar, gold, elixir);
+            if (!full) return await FinishWallsAsync("Full storage balances could not be confirmed.", ct);
         }
+        var currency = EconomyPlanner.WallPayment(gold, elixir, price, config,
+            _wallDrainActive && !firstWall, full);
+        if (currency == ResourceCurrency.None)
+            return await FinishWallsAsync("Wall price would breach reserves.", ct);
+
+        var payGold = currency == ResourceCurrency.Gold;
+        var button = payGold ? ScreenTemplateNames.UpgradeGoldButton : ScreenTemplateNames.UpgradeElixirButton;
+        var bar = new Rect2D(300, 530, 640, 118);
+        // The hammer handle is red even on affordable walls. Inspect only the price line.
+        var buttonMatches = _detector.FindAllTemplates(selected, button, searchRoi: bar);
+        var match = buttonMatches.Count > 1
+            ? HomeVision.Choose(buttonMatches, _home?.Inspect(selected) ?? [], "upgrade")
+            : buttonMatches.FirstOrDefault();
+        if (!match.Found ||
+            IsButtonCostUnaffordableRed(selected, new Rect2D(match.Bounds.X - 46, match.Bounds.Y + 2, 59, 13)))
+            return StopWall($"Missing or unaffordable {currency} button.");
+
+        await TapInsideAsync(match.Bounds, ct);
+        await _driver.DelayAsync(900, ct);
+        using var modal = _driver.CaptureFrame();
+        var cost = new Rect2D(827, 630, 149, 36);
+        var icon = payGold ? ScreenTemplateNames.WallGold : ScreenTemplateNames.WallElixir;
+        bool Matches(string name, Rect2D area) =>
+            _detector.TryFindTemplate(modal, name, out var hit, area) && hit.Confidence >= 0.93;
+        if (!Matches(ScreenTemplateNames.WallTitle, new Rect2D(350, 68, 420, 47)) ||
+            !Matches(ScreenTemplateNames.WallConfirm, new Rect2D(870, 588, 110, 41)) ||
+            !Matches(icon, new Rect2D(975, 627, 64, 48)) ||
+            IsButtonCostUnaffordableRed(modal, cost) || ReadWallNumber(modal, cost) != price)
+            return StopWall($"Wall confirmation does not match {price} {currency}. No payment sent.");
+
+        await TapInsideAsync(new Rect2D(883, 606, 80, 48), ct);
+        var expectedGold = gold - (payGold ? price : 0);
+        var expectedElixir = elixir - (payGold ? 0 : price);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            await _driver.DelayAsync(attempt == 0 ? 1800 : 750, ct);
+            using var after = _driver.CaptureFrame();
+            var screen = _detector.Detect(after).Screen;
+            if (screen != GameScreen.BuilderSuggestionMenu) continue;
+            var balance = WallBalances(after);
+            if (balance.Gold != expectedGold || balance.Elixir != expectedElixir) continue;
+
+            Stats.WallsUpgraded++;
+            Stats.LastVillageResources = Stats.LastVillageResources with { Gold = expectedGold, Elixir = expectedElixir };
+            _wallsDrainedInVisit++;
+            _wallDrainActive = config.EnableWallDrainMode && _wallsDrainedInVisit < config.MaxWallsPerDrainSession;
+            _skipBuilderUntilNextRaid = !_wallDrainActive;
+            if (_wallDrainActive)
+                _pendingEconomyDecision = new EconomyDecision(EconomyActionKind.DumpToWall, currency, "Recheck wall price.");
+            return new EngineStepReport(EngineStepOutcome.CompletedWallDump, screen,
+                $"Verified wall #{_wallsDrainedInVisit}: {price} {currency}. G={expectedGold} E={expectedElixir}.");
+        }
+        return StopWall($"Cannot verify debit of {price} {currency}. Stopping without another payment.");
     }
 
     private async Task<bool> TryExecuteBuildingUpgradeAsync(Mat initialFrame, ResourceCurrency currency, CancellationToken ct)
@@ -404,11 +570,14 @@ public sealed class AutoFarmEngine
                     ? wallMatch.Bounds
                     : null;
 
-                var affordableRow = FindFirstAffordableBuildingRow(currentFrame, wallBounds);
-                if (affordableRow is { } targetRow)
+                var minY = 115;
+                for (var rowAttempt = 0; rowAttempt < 3; rowAttempt++)
                 {
+                    var affordableRow = FindFirstAffordableBuildingRow(currentFrame, wallBounds, minY);
+                    if (affordableRow is not { } targetRow) break;
+
                     await TapInsideAsync(targetRow, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(450, 750), ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(650, 950), ct);
 
                     using var postRowFrame = _driver.CaptureFrame();
                     if (await TryTapCurrencyConfirmAsync(postRowFrame, currency, ct))
@@ -420,8 +589,8 @@ public sealed class AutoFarmEngine
                         return true;
                     }
 
-                    ClaraLog.Warn("Engine", "BuildingUpgradeButtonNotFound", ("currency", currency));
-                    return false;
+                    ClaraLog.Warn("Engine", "BuildingUpgradeButtonNotFound", ("currency", currency), ("rowY", targetRow.Y));
+                    minY = targetRow.Bottom + 4;
                 }
 
                 if (scrollAttempt == 0)
@@ -444,7 +613,7 @@ public sealed class AutoFarmEngine
     }
 
     // Scans Suggested/Other upgrade cards in the Buildings & Heroes drawer for the first affordable (white-cost) non-wall row.
-    public static Rect2D? FindFirstAffordableBuildingRow(Mat frame, Rect2D? excludeWallRow = null)
+    public static Rect2D? FindFirstAffordableBuildingRow(Mat frame, Rect2D? excludeWallRow = null, int startY = 115)
     {
         if (frame.Empty() || frame.Cols < 1265 || frame.Rows < 640)
         {
@@ -454,7 +623,7 @@ public sealed class AutoFarmEngine
         const int rowStep = 28;
         const int bandHeight = 44;
 
-        for (var y = 115; y <= 600; y += rowStep)
+        for (var y = Math.Max(115, startY); y <= 600; y += rowStep)
         {
             var bandCenterY = y + (bandHeight / 2);
             if (excludeWallRow is { } wall &&
@@ -572,37 +741,6 @@ public sealed class AutoFarmEngine
         return false;
     }
 
-    private static bool HasRealFrameVariance(Mat frame)
-    {
-        if (frame.Empty() || frame.Cols < 200 || frame.Rows < 200)
-        {
-            return false;
-        }
-
-        // A real CoC frame has rich tonal variety (>= 7 distinct luminance buckets); synthetic test frames have only 1-3.
-        Span<bool> buckets = stackalloc bool[16];
-        var distinctBuckets = 0;
-        for (var y = 20; y < frame.Rows - 20; y += 24)
-        {
-            for (var x = 20; x < frame.Cols - 20; x += 32)
-            {
-                var p = frame.At<Vec3b>(y, x);
-                var bucket = ((p.Item0 + p.Item1 + p.Item2) / 3) >> 4;
-                if (!buckets[bucket])
-                {
-                    buckets[bucket] = true;
-                    distinctBuckets++;
-                    if (distinctBuckets >= 7)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
-
     private async Task<EngineStepReport> HandleAttackMenuAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
         await TapInsideAsync(detection.MatchedBounds, ct);
@@ -650,14 +788,34 @@ public sealed class AutoFarmEngine
         DateTimeOffset now,
         CancellationToken ct)
     {
-        var enemyLoot = ReadEnemyLoot(frame);
+        var (gold, elixir, dark) = ReadEnemyCounters(frame);
+        // All filter predicates are monotone. Missing counters can only increase this lower bound.
+        var enemyLoot = new EnemyLoot(gold ?? 0, elixir ?? 0, dark ?? 0);
         var decision = LootEvaluator.Evaluate(enemyLoot, _currentNextCount, _config.LootFilter);
+        var partial = gold == null || elixir == null || dark == null;
+        if (partial)
+        {
+            var canSkip = decision.Kind == MatchDecisionKind.NextBase &&
+                          (gold.HasValue && elixir.HasValue ||
+                           dark.HasValue && (gold.HasValue || elixir.HasValue));
+            if (!LastCounterAttempt(detection.Screen) || !(gold > 0 || elixir > 0 || dark > 0) ||
+                (decision.Kind != MatchDecisionKind.Attack && !canSkip))
+                return await WaitForCountersAsync(detection.Screen, ct);
+
+            decision = decision with
+            {
+                Reason = canSkip
+                    ? "Two counters readable after three checks. Skipping unconfirmed target within Next budget."
+                    : "Visible loot alone meets the filter. Incomplete raid totals."
+            };
+        }
+        _readFailures = 0;
         ClaraLog.Info(
             "LootEvaluator",
             "ScoutEvaluated",
-            ("enemyGold", enemyLoot.Gold),
-            ("enemyElixir", enemyLoot.Elixir),
-            ("enemyDark", enemyLoot.DarkElixir),
+            ("enemyGold", gold),
+            ("enemyElixir", elixir),
+            ("enemyDark", dark),
             ("nextCount", _currentNextCount),
             ("decision", decision.Kind),
             ("reason", decision.Reason));
@@ -687,12 +845,43 @@ public sealed class AutoFarmEngine
 
         _currentNextCount = 0;
         _activeRaidInitialLoot = enemyLoot;
-        _lastObservedRemainingLoot = enemyLoot.CombinedGoldElixir;
+        _lastValidLoot = enemyLoot;
+        _lastObservedRemainingLoot = gold == null || elixir == null ? long.MaxValue : enemyLoot.CombinedGoldElixir;
         _stalledCombatChecks = 0;
         _combatStartedAt = now;
         _raidLootCredited = false;
 
-        await DeployFarmingArmyAsync(frame, ct);
+        var (deployed, boundaryMissingOnly) = await DeployFarmingArmyAsync(ct);
+        if (!deployed)
+        {
+            _activeRaidInitialLoot = null;
+            _lastValidLoot = null;
+            using var current = _driver.CaptureFrame();
+            if (!string.IsNullOrWhiteSpace(_config.LogsDirectory))
+            {
+                Directory.CreateDirectory(_config.LogsDirectory);
+                Cv2.ImWrite(Path.Combine(_config.LogsDirectory, $"deploy_fail_{now:yyyyMMdd_HHmmss_fff}.png"), current);
+            }
+            var currentScreen = _detector.Detect(current).Screen;
+            if (boundaryMissingOnly && ++_consecutiveDeployFailures < 3 &&
+                _currentNextCount < _config.LootFilter.MaxNextCount &&
+                currentScreen == GameScreen.EnemyBaseScout)
+            {
+                _currentNextCount++;
+                Stats.BasesSkipped++;
+                await TapInsideAsync(detection.MatchedBounds, ct);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(1150, 2100), ct);
+                return new EngineStepReport(
+                    EngineStepOutcome.SkippedEnemyBase,
+                    GameScreen.EnemyBaseScout,
+                    $"Deployment boundary unreadable ({_consecutiveDeployFailures}/3). Skipping to next base.");
+            }
+            if (currentScreen == GameScreen.EnemyBaseScout)
+                await TapInsideAsync(_config.Rois.EndBattleButton, ct);
+            return new EngineStepReport(EngineStepOutcome.AbortedMatchmaking, detection.Screen,
+                "No verified deployment boundary or troop count. Stopping before another search.", true);
+        }
+        _consecutiveDeployFailures = 0;
         Stats.RaidsStarted++;
 
         return new EngineStepReport(
@@ -701,132 +890,132 @@ public sealed class AutoFarmEngine
             decision.Reason);
     }
 
-    private async Task DeployFarmingArmyAsync(Mat scoutFrame, CancellationToken ct)
+    private int? ReadTroopCount(Mat frame, Rect2D slot)
+    {
+        if (IsArmySlotGreyedOut(frame, slot)) return 0;
+        return DeploymentVision.ReadCard(frame, slot, _digitReader, _detector);
+    }
+
+    private IReadOnlyList<Point2D> PlanDrops(IReadOnlyList<Point2D> points, int count, HashSet<Point2D> used)
+    {
+        if (used.Count == points.Count) used.Clear();
+        var available = points.Where(p => !used.Contains(p)).ToList();
+        if (count == 1 && used.Count > 0)
+        {
+            var farthest = available.MaxBy(p => used.Min(q =>
+                (p.X - q.X) * (p.X - q.X) + (p.Y - q.Y) * (p.Y - q.Y)));
+            used.Add(farthest);
+            return [farthest];
+        }
+        var result = new List<Point2D>(count);
+        var groups = _config.Combat.Strategy == CombatStrategy.FourSideSpam
+            ? available.GroupBy(p => (p.X < 680, p.Y < 360)).Select(group => group.ToList()).ToArray()
+            : [available];
+
+        // Spread the batch over the remaining perimeter. Rotate between flanks if one is short.
+        while (result.Count < count && used.Count < points.Count)
+        {
+            var share = (int)Math.Ceiling((double)(count - result.Count) / groups.Length);
+            foreach (var group in groups)
+            {
+                var take = Math.Min(group.Count, Math.Min(share, count - result.Count));
+                for (var i = 0; i < take; i++)
+                {
+                    var point = group[(2 * i + 1) * group.Count / (2 * take)];
+                    used.Add(point);
+                    result.Add(point);
+                }
+                group.RemoveAll(used.Contains);
+            }
+        }
+        return result;
+    }
+
+    private async Task<(bool Deployed, bool BoundaryMissingOnly)> DeployFarmingArmyAsync(CancellationToken ct)
     {
         await _driver.ZoomOutAsync(ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(350, 500), ct);
-
-        // Capture a fresh post-zoom frame on live gameplay so fading cloud haze does not falsely grey out hero/troop slots.
-        Mat? postZoomFrame = null;
-        try
+        using var frame = _driver.CaptureFrame();
+        var slotCount = Math.Clamp(_config.Combat.TroopSlotCount, 1, 10);
+        IReadOnlyList<Point2D> points;
+        for (int attempt = 1; ; attempt++)
         {
-            var useVisualSlotCheck = HasColoredArmyBar(scoutFrame, _config.Rois, Math.Max(1, _config.Combat.TroopSlotCount) + 4);
-            var deployFrame = scoutFrame;
-            if (useVisualSlotCheck)
-            {
-                postZoomFrame = _driver.CaptureFrame();
-                deployFrame = postZoomFrame;
-            }
+            if (_detector.Detect(frame).Screen != GameScreen.EnemyBaseScout) return (false, false);
+            points = DeploymentVision.OutsideBoundary(frame);
+            var hasTroops = Enumerable.Range(0, slotCount)
+                .Any(i => ReadTroopCount(frame, GetArmySlotRect(i)) > 0);
+            if (points.Count > 0 && hasTroops) break;
+            ClaraLog.Warn("Combat", "DeploymentNotReady", ("attempt", attempt), ("safePoints", points.Count));
+            if (attempt >= 3) return (false, points.Count == 0 && hasTroops);
+            await _driver.DelayAsync(400, ct);
+            using var fresh = _driver.CaptureFrame();
+            fresh.CopyTo(frame);
+        }
+        var waveLimit = Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4);
+        var batchLimit = Math.Clamp(_config.Combat.DropsPerRound, 1, points.Count);
+        var used = new HashSet<Point2D>();
+        int sent = 0;
+        for (int slotIndex = 0; slotIndex < slotCount; slotIndex++)
+        {
+            var slot = GetArmySlotRect(slotIndex);
+            var remaining = ReadTroopCount(frame, slot);
+            if (remaining is not > 0) continue;
 
-            var dropPoints = _config.Combat.Strategy == CombatStrategy.FourSideSpam
-                ? _humanizer.GenerateFourSideSpamPoints(Math.Max(1, _config.Combat.DropsPerRound / 4))
-                : _humanizer.GenerateIsometricRingPoints(_config.Combat.DropsPerRound);
-
-            var slotCount = Math.Max(1, _config.Combat.TroopSlotCount);
-            var activeTroopSlots = new List<int>(slotCount);
-            for (var slotIndex = 0; slotIndex < slotCount; slotIndex++)
+            await _driver.TapAsync(slot.Center, ct);
+            await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
+            for (var wave = 0; wave < waveLimit; wave++)
             {
-                var slotRect = GetArmySlotRect(slotIndex);
-                if (useVisualSlotCheck && IsArmySlotGreyedOut(deployFrame, slotRect))
+                var batch = PlanDrops(points, Math.Min(remaining.Value, batchLimit), used);
+                var count = batch.Count;
+                ClaraLog.Info("Combat", "DeploymentBatch", ("slot", slotIndex), ("available", remaining.Value),
+                    ("drops", count), ("safePoints", points.Count));
+                foreach (var point in batch)
                 {
-                    ClaraLog.Debug("Combat", "SkippedEmptyArmySlot", ("slot", slotIndex));
+                    await _driver.TapAsync(point, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
+                }
+                sent += count;
+                if (remaining == 1 || wave + 1 == waveLimit || used.Count == points.Count) break;
+
+                await _driver.DelayAsync(_humanizer.NextDelayMs(160, 220), ct);
+                using var feedback = _driver.CaptureFrame();
+                if (_detector.Detect(feedback).Screen is not (GameScreen.EnemyBaseScout or GameScreen.ActiveCombat))
+                    return (true, false);
+                feedback.CopyTo(frame);
+                var next = ReadTroopCount(frame, slot);
+                // An unchanged, increasing or impossible reading cannot authorize another batch.
+                if (next is not > 0 || next >= remaining || next < remaining - count) break;
+                remaining = next;
+            }
+        }
+
+        if (sent == 0) return (false, false);
+        if (_config.Combat.DeployHeroes)
+        {
+            var deployed = new List<Rect2D>();
+            for (var i = 0; i < 4; i++)
+            {
+                var hero = GetArmySlotRect(slotCount + i);
+                if (IsArmySlotGreyedOut(frame, hero) || DeploymentVision.Count(frame, hero, _digitReader).HasValue)
                     continue;
-                }
-
-                activeTroopSlots.Add(slotIndex);
+                await _driver.TapAsync(hero.Center, ct);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(70, 130), ct);
+                await _driver.TapAsync(PlanDrops(points, 1, used)[0], ct);
+                deployed.Add(hero);
+                await _driver.DelayAsync(_humanizer.NextDelayMs(80, 150), ct);
             }
 
-            if (activeTroopSlots.Count == 0)
+            if (_config.Combat.TriggerHeroAbilities && deployed.Count > 0)
             {
-                activeTroopSlots.Add(0);
-            }
-
-            // Distribute all 360-degree ring points evenly across ONLY active troop slots so empty slots never leave half the map unused.
-            var dropsPerSlot = Math.Max(1, dropPoints.Count / activeTroopSlots.Count);
-            var maxWaves = useVisualSlotCheck ? Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4) : 1;
-
-            for (var activeIdx = 0; activeIdx < activeTroopSlots.Count; activeIdx++)
-            {
-                var slotIndex = activeTroopSlots[activeIdx];
-                var slotRect = GetArmySlotRect(slotIndex);
-
-                await TapInsideAsync(slotRect, ct);
-                await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
-
-                var startIdx = activeIdx * dropsPerSlot;
-                var endIdx = activeIdx == activeTroopSlots.Count - 1
-                    ? dropPoints.Count
-                    : Math.Min(dropPoints.Count, startIdx + dropsPerSlot);
-
-                for (var wave = 0; wave < maxWaves; wave++)
+                await _driver.DelayAsync(_humanizer.NextDelayMs(2200, 3200), ct);
+                foreach (var hero in deployed)
                 {
-                    if (wave > 0)
-                    {
-                        await TapInsideAsync(slotRect, ct);
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(70, 120), ct);
-                    }
-
-                    var waveStart = wave == 0 ? startIdx : 0;
-                    var waveEnd = wave == 0 ? endIdx : dropPoints.Count;
-
-                    for (var i = waveStart; i < waveEnd; i++)
-                    {
-                        var safePoint = AdjustPointOutsideRedZone(deployFrame, dropPoints[i]);
-                        await _driver.TapAsync(safePoint, ct);
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
-                    }
-
-                    if (!useVisualSlotCheck)
-                    {
-                        break;
-                    }
-
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(120, 200), ct);
-                    using var checkFrame = _driver.CaptureFrame();
-                    if (IsArmySlotGreyedOut(checkFrame, slotRect))
-                    {
-                        ClaraLog.Info("Combat", "TroopSlotExhausted", ("slot", slotIndex), ("waves", wave + 1));
-                        break;
-                    }
-                }
-            }
-
-            if (_config.Combat.DeployHeroes && dropPoints.Count > 0)
-            {
-                var deployedHeroSlots = new List<Rect2D>(4);
-                for (var heroOffset = 0; heroOffset < 4; heroOffset++)
-                {
-                    var heroSlot = GetArmySlotRect(slotCount + heroOffset);
-                    if (useVisualSlotCheck && IsArmySlotGreyedOut(deployFrame, heroSlot))
-                    {
-                        continue;
-                    }
-
-                    await TapInsideAsync(heroSlot, ct);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(70, 130), ct);
-                    var safeHeroPoint = AdjustPointOutsideRedZone(deployFrame, dropPoints[heroOffset % dropPoints.Count]);
-                    await _driver.TapAsync(safeHeroPoint, ct);
-                    deployedHeroSlots.Add(heroSlot);
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(80, 150), ct);
-                }
-
-                if (_config.Combat.TriggerHeroAbilities && useVisualSlotCheck && deployedHeroSlots.Count > 0)
-                {
-                    await _driver.DelayAsync(_humanizer.NextDelayMs(2200, 3200), ct);
-                    foreach (var heroSlot in deployedHeroSlots)
-                    {
-                        await TapInsideAsync(heroSlot, ct);
-                        await _driver.DelayAsync(_humanizer.NextDelayMs(120, 220), ct);
-                    }
-
-                    ClaraLog.Info("Combat", "HeroAbilitiesTriggered", ("count", deployedHeroSlots.Count));
+                    await _driver.TapAsync(hero.Center, ct);
+                    await _driver.DelayAsync(_humanizer.NextDelayMs(120, 220), ct);
                 }
             }
         }
-        finally
-        {
-            postZoomFrame?.Dispose();
-        }
+        return (true, false);
     }
 
     // Detects desaturated greyscale troop/siege/hero cards (x0 / empty) on the battle army bar.
@@ -859,96 +1048,6 @@ public sealed class AutoFarmEngine
         return samples > 0 && (chromaSum / samples) < 15.0;
     }
 
-    public static bool HasColoredArmyBar(Mat frame, RoiLayoutConfig rois, int slotsToCheck)
-    {
-        if (frame.Empty())
-        {
-            return false;
-        }
-
-        for (var i = 0; i < slotsToCheck; i++)
-        {
-            var x = Math.Clamp(rois.ArmyBarFirstSlot.X + (i * rois.ArmySlotStepX), 0, Math.Max(0, frame.Cols - rois.ArmyBarFirstSlot.Width));
-            var slot = rois.ArmyBarFirstSlot with { X = x };
-            if (IsArmySlotGreyedOut(frame, slot))
-            {
-                continue;
-            }
-
-            // Require actual portrait contrast (not a flat synthetic test background) before enabling visual wave polling.
-            var x0 = Math.Clamp(slot.X + 4, 0, frame.Cols - 1);
-            var y0 = Math.Clamp(slot.Y + 4, 0, frame.Rows - 1);
-            var x1 = Math.Clamp(slot.Right - 4, x0 + 1, frame.Cols);
-            var y1 = Math.Clamp(slot.Bottom - 4, y0 + 1, frame.Rows);
-
-            var minLum = 255;
-            var maxLum = 0;
-            for (var y = y0; y < y1; y += 3)
-            {
-                for (var xPx = x0; xPx < x1; xPx += 3)
-                {
-                    var p = frame.At<Vec3b>(y, xPx);
-                    var lum = (p.Item0 + p.Item1 + p.Item2) / 3;
-                    if (lum < minLum) minLum = lum;
-                    if (lum > maxLum) maxLum = lum;
-                }
-            }
-
-            if (maxLum - minLum >= 40)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    // Shifts a candidate drop point outward away from the map center when red no-deploy line pixels are detected nearby.
-    public static Point2D AdjustPointOutsideRedZone(Mat frame, Point2D point)
-    {
-        if (frame.Empty() || frame.Cols < 200 || frame.Rows < 200)
-        {
-            return point;
-        }
-
-        var x0 = Math.Clamp(point.X - 10, 0, frame.Cols - 1);
-        var y0 = Math.Clamp(point.Y - 10, 0, frame.Rows - 1);
-        var x1 = Math.Clamp(point.X + 10, x0 + 1, frame.Cols);
-        var y1 = Math.Clamp(point.Y + 10, y0 + 1, frame.Rows);
-
-        var redPixels = 0;
-        for (var y = y0; y < y1; y += 2)
-        {
-            for (var x = x0; x < x1; x += 2)
-            {
-                var p = frame.At<Vec3b>(y, x);
-                if (p.Item2 > 150 && p.Item2 > p.Item1 * 1.45 && p.Item2 > p.Item0 * 1.45)
-                {
-                    redPixels++;
-                }
-            }
-        }
-
-        if (redPixels < 6)
-        {
-            return point;
-        }
-
-        const double centerX = 680.0;
-        const double centerY = 330.0;
-        var dx = point.X - centerX;
-        var dy = point.Y - centerY;
-        var len = Math.Sqrt((dx * dx) + (dy * dy));
-        if (len < 1.0)
-        {
-            return point;
-        }
-
-        var pushedX = Math.Clamp((int)Math.Round(point.X + (dx / len * 30.0)), 95, 1245);
-        var pushedY = Math.Clamp((int)Math.Round(point.Y + (dy / len * 30.0)), 68, 588);
-        return new Point2D(pushedX, pushedY);
-    }
-
     private async Task<EngineStepReport> HandleActiveCombatAsync(
         Mat frame,
         ScreenDetectionResult detection,
@@ -958,15 +1057,21 @@ public sealed class AutoFarmEngine
         // Guard against stray EndBattle detection during matchmaking cloud fade-in before any troops have been deployed.
         if (_activeRaidInitialLoot is null)
         {
-            ClaraLog.Debug("AutoFarmEngine", "IgnoredPreDeployCombatScreen");
-            await _driver.DelayAsync(_humanizer.NextDelayMs(700, 1100), ct);
-            return new EngineStepReport(
-                EngineStepOutcome.UnknownScreenWaiting,
-                GameScreen.Unknown,
-                "Waiting for matchmaking screen to finish loading.");
+            return await WaitForCountersAsync(detection.Screen, ct);
         }
 
-        var remaining = ReadEnemyLoot(frame);
+        var timedOut = (now - _combatStartedAt).TotalSeconds >= _config.Combat.MaxBattleDurationSeconds;
+        var reading = ReadEnemyLoot(frame);
+        if (reading == null && !timedOut)
+        {
+            if (_tactical != null) await _tactical.ObserveAsync(frame,ct,observeOnly:true);
+            // Missing observations do not count as a stall. The wall clock still advances.
+            await _driver.DelayAsync(CombatPollIntervalSeconds * 1000, ct);
+            return new EngineStepReport(EngineStepOutcome.MonitoringCombat, detection.Screen,
+                "No reliable loot reading. Monitoring until the battle deadline.");
+        }
+        var remaining = reading ?? _lastValidLoot ?? _activeRaidInitialLoot.Value;
+        _lastValidLoot = remaining;
         var remainingCombined = remaining.CombinedGoldElixir;
 
         if (remainingCombined < _lastObservedRemainingLoot)
@@ -980,8 +1085,6 @@ public sealed class AutoFarmEngine
         }
 
         var requiredStallChecks = Math.Max(1, _config.Combat.EarlyEndBattleIdleSeconds / CombatPollIntervalSeconds);
-        var timedOut = (now - _combatStartedAt).TotalSeconds >= _config.Combat.MaxBattleDurationSeconds;
-
         if (remainingCombined == 0 || _stalledCombatChecks >= requiredStallChecks || timedOut)
         {
             CreditLootDelta(remaining);
@@ -996,6 +1099,7 @@ public sealed class AutoFarmEngine
                 $"Ended battle after loot stalled at G:{remaining.Gold:N0} E:{remaining.Elixir:N0}.");
         }
 
+        if (_tactical != null) await _tactical.ObserveAsync(frame,ct);
         await _driver.DelayAsync(CombatPollIntervalSeconds * 1000, ct);
         return new EngineStepReport(
             EngineStepOutcome.MonitoringCombat,
@@ -1005,14 +1109,17 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> HandleBattleEndSummaryAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
-        CreditLootDelta(new EnemyLoot(0, 0, 0));
+        _awaitVillageRewards = true;
+        if (_lastValidLoot is { } last && _activeRaidInitialLoot.HasValue)
+            CreditLootDelta(last);
+        _readFailures = 0;
         await TapInsideAsync(detection.MatchedBounds, ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(1000, 1600), ct);
 
         return new EngineStepReport(
             EngineStepOutcome.ReturnedHome,
             GameScreen.BattleEndSummary,
-            "Returned to Home Village.");
+            "Tapped Return Home. Waiting for village.");
     }
 
     private async Task<EngineStepReport> HandleUnknownScreenAsync(Mat frame, DateTimeOffset now, CancellationToken ct)
@@ -1057,7 +1164,7 @@ public sealed class AutoFarmEngine
                 : $"Saved diagnostic capture '{snapshotPath}' and sent Escape.");
     }
 
-    private async Task CollectResourceBubblesAsync(Mat frame, CancellationToken ct)
+    private async Task<bool> CollectResourceBubbleAsync(Mat frame, CancellationToken ct)
     {
         string[] bubbleTemplates =
         [
@@ -1066,48 +1173,98 @@ public sealed class AutoFarmEngine
             ScreenTemplateNames.CollectorDarkBubble
         ];
 
+        if (_collectedThisVisit.Count >= bubbleTemplates.Length) return false;
+        IReadOnlyList<Detection>? objects = null;
         foreach (var bubbleTemplate in bubbleTemplates)
         {
-            var bubbles = _detector.FindAllTemplates(frame, bubbleTemplate, maxResults: 8, thresholdOverride: 0.72);
-            foreach (var bubble in bubbles)
-            {
-                await TapInsideAsync(bubble.Bounds, ct);
-                Stats.CollectorsTapped++;
-                await _driver.DelayAsync(_humanizer.NextDelayMs(110, 220), ct);
-            }
+            // One tap collects the whole resource type. Other locations immediately become stale.
+            if (_collectedThisVisit.Contains(bubbleTemplate)) continue;
+            var matches = _detector.FindAllTemplates(frame, bubbleTemplate,
+                searchRoi: new Rect2D(210,105,880,545));
+            if (matches.Count == 0) continue;
+            var bubble = matches.Count > 1
+                ? HomeVision.Choose(matches, objects ??= _home?.Inspect(frame) ?? [], "collector")
+                : matches[0];
+            if (!bubble.Found) continue;
+            _collectedThisVisit.Add(bubbleTemplate);
+            await _driver.TapAsync(bubble.Bounds.Center,ct);
+            Stats.CollectorsTapped++;
+            await _driver.DelayAsync(650,ct);
+            return true;
         }
+        return false;
     }
 
-    private VillageResources ReadVillageResources(Mat frame)
+    private async Task<EngineStepReport> WaitForCountersAsync(GameScreen screen, CancellationToken ct)
+    {
+        if (_failureScreen != screen) _readFailures = 0;
+        _failureScreen = screen;
+        if (++_readFailures >= MaxCounterRetries)
+        {
+            _readFailures = 0;
+            if (screen == GameScreen.EnemyBaseScout)
+            {
+                _currentNextCount = 0;
+                await TapInsideAsync(_config.Rois.EndBattleButton, ct);
+                await _driver.DelayAsync(900, ct);
+                return new EngineStepReport(EngineStepOutcome.AbortedMatchmaking, screen,
+                    "Loot unreadable after three checks. Ending scout and stopping before another search.", true);
+            }
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting, screen,
+                "No reliable counters or deployment context after three checks. Stopping.", true);
+        }
+        await _driver.DelayAsync(800, ct);
+        return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting, screen, "Waiting for readable HUD counters.");
+    }
+
+    private bool LastCounterAttempt(GameScreen screen) =>
+        _failureScreen == screen && _readFailures >= MaxCounterRetries - 1;
+
+    private VillageResources? ReadVillageResources(Mat frame, out bool attackOnly, out bool allMissing)
     {
         using var goldMat = CropSafe(frame, _config.Rois.VillageGold);
         using var elixirMat = CropSafe(frame, _config.Rois.VillageElixir);
         using var darkMat = CropSafe(frame, _config.Rois.VillageDarkElixir);
         using var builderMat = CropSafe(frame, _config.Rois.VillageBuilderCount);
 
-        var gold = _digitReader.ReadNumber(goldMat);
-        var elixir = _digitReader.ReadNumber(elixirMat);
-        var dark = _digitReader.ReadNumber(darkMat);
+        var gold = _digitReader.Inspect(goldMat).Value;
+        var elixir = _digitReader.Inspect(elixirMat).Value;
+        var dark = _digitReader.Inspect(darkMat).Value;
         var builders = _digitReader.ReadBuilderCounter(builderMat);
-
-        return new VillageResources(
-            gold,
-            elixir,
-            dark,
-            builders?.FreeBuilders ?? 0,
-            builders?.TotalBuilders ?? 5);
+        allMissing = gold == null && elixir == null && dark == null && builders == null;
+        Stats.LastVillageResources = new VillageHud(gold, elixir, dark, builders?.FreeBuilders, builders?.TotalBuilders);
+        var economy = _config.Economy;
+        // Keep economic actions behind a complete reading. Without a builder count,
+        // require both primary balances and rule out the full-storage pause.
+        var missingBuilder = builders == null && gold.HasValue && elixir.HasValue &&
+            (gold < economy.StorageFullGoldThreshold || elixir < economy.StorageFullElixirThreshold);
+        attackOnly = (gold > 0 || elixir > 0) && (missingBuilder || builders is { FreeBuilders: > 0 });
+        if (builders == null || gold == null || elixir == null || dark == null)
+            ClaraLog.Warn("AutoFarmEngine", "IncompleteVillageHud", ("hud", Stats.LastVillageResources.ToString()),
+                ("attackOnly", attackOnly));
+        if (gold == null || elixir == null || dark == null || builders == null)
+            return null;
+        return new VillageResources(gold.Value, elixir.Value, dark.Value,
+            builders.Value.FreeBuilders, builders.Value.TotalBuilders,
+            StorageBars.BothFull(goldMat, elixirMat, gold.Value, elixir.Value));
     }
 
-    private EnemyLoot ReadEnemyLoot(Mat frame)
+    private EnemyLoot? ReadEnemyLoot(Mat frame)
+    {
+        var (gold, elixir, dark) = ReadEnemyCounters(frame);
+        if (gold == null || elixir == null || dark == null) return null;
+        return new EnemyLoot(gold.Value, elixir.Value, dark.Value);
+    }
+
+    private (long? Gold, long? Elixir, long? Dark) ReadEnemyCounters(Mat frame)
     {
         using var goldMat = CropSafe(frame, _config.Rois.EnemyGold);
         using var elixirMat = CropSafe(frame, _config.Rois.EnemyElixir);
         using var darkMat = CropSafe(frame, _config.Rois.EnemyDarkElixir);
 
-        return new EnemyLoot(
-            _digitReader.ReadNumber(goldMat, allowTintedLoot: true),
-            _digitReader.ReadNumber(elixirMat, allowTintedLoot: true),
-            _digitReader.ReadNumber(darkMat));
+        return (_digitReader.Inspect(goldMat, tinted: true, enemy: true).Value,
+                _digitReader.Inspect(elixirMat, tinted: true, enemy: true).Value,
+                _digitReader.Inspect(darkMat, enemy: true).Value);
     }
 
     private void CreditLootDelta(EnemyLoot remaining)
@@ -1125,7 +1282,10 @@ public sealed class AutoFarmEngine
         }
 
         Stats.RaidsCompleted++;
+        _collectedThisVisit.Clear();
         _raidLootCredited = true;
+        _wallsDrainedInVisit = 0;
+        _wallDrainActive = false;
         _skipBuilderUntilNextRaid = false;
     }
 

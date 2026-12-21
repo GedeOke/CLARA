@@ -1,8 +1,9 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Reflection;
 using Clara.Core.Automation;
 using Clara.Core.Branding;
 using Clara.Core.Config;
+using Clara.Core.Intelligence;
 using Clara.Core.Drivers;
 using Clara.Core.Economy;
 using Clara.Core.Humanizer;
@@ -108,6 +109,7 @@ static CommandApp BuildCommandApp()
             return 1;
         });
 
+        VillageCommands.Register(cfg);
         cfg.AddCommand<RunCommand>("run")
             .WithDescription("Start unattended farming on Google Play Games PC (press F10 or Ctrl+C to stop).");
 
@@ -127,6 +129,9 @@ static CommandApp BuildCommandApp()
 
         cfg.AddCommand<TestOcrCommand>("test-ocr")
             .WithDescription("Run resource and builder OCR against a 1280x720 screenshot.");
+
+        cfg.AddCommand<AnalyzeCommand>("analyze")
+            .WithDescription("Replay or observe battle frames with local CPU inference and no game input.");
 
         cfg.AddCommand<SimulateCommand>("simulate")
             .WithDescription("Run an offline dry-run of the state machine, wall dump, and loot filter.");
@@ -370,7 +375,7 @@ internal static class ClaraBanner
             new Markup($"[bold white]{Markup.Escape(ClaraBrandInfo.Expansion)}[/]"),
             new Text(string.Empty),
             new Markup("[grey]Target  :[/] Google Play Games PC (1280x720)"),
-            new Markup("[grey]Economy :[/] Wall dump + 1-builder wall reserve + auto-upgrade"),
+            new Markup("[grey]Economy :[/] See config/appsettings.json for wall and building rules"),
             new Markup("[grey]Combat  :[/] Collector ring + early loot-stall exit"),
             new Markup("[grey]Safety  :[/] Global [yellow]F10[/] kill-switch & session breaks"),
             new Markup($"[grey]Logs    :[/] {Markup.Escape(ClaraLog.MainLogPath)}"),
@@ -495,6 +500,22 @@ public sealed class UpdateCommand : AsyncCommand<UpdateSettings>
 
 public sealed class RunSettings : BaseConfigSettings
 {
+    [CommandOption("--max-raids <COUNT>")]
+    [Description("Stop at home after this many raids. Zero means unlimited.")]
+    public int MaxRaids { get; init; }
+
+    [CommandOption("--record-frames")]
+    [Description("Save PNGs of game captures under logs for replay. Requires --max-steps.")]
+    public bool RecordFrames { get; init; }
+
+    [CommandOption("--ai-model <PATH>")]
+    [Description("Enable tactical analysis during farming using a local ONNX file.")]
+    public string? AiModel { get; init; }
+
+    [CommandOption("--cast-spells")]
+    [Description("Opt in to experimental spell taps during active raids. Requires --ai-model.")]
+    public bool CastSpells { get; init; }
+
     [CommandOption("--max-steps <COUNT>")]
     [Description("Optional step cap (0 runs until stopped with F10 or Ctrl+C).")]
     [DefaultValue(0)]
@@ -510,6 +531,12 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, RunSettings settings)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxRaids);
+        ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxSteps);
+        if (settings.RecordFrames && settings.MaxSteps <= 0)
+            throw new ArgumentException("--record-frames requires a positive --max-steps");
+        if (settings.CastSpells && settings.AiModel == null)
+            throw new ArgumentException("--cast-spells requires --ai-model.");
         ClaraLog.Info("CliCommand", "RunStart", ("config", settings.ConfigPath), ("maxSteps", settings.MaxSteps));
         ClaraBanner.Render(AnsiConsole.Console);
 
@@ -518,6 +545,10 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck)
         {
             var forwardArgs = new List<string> { "run", "--config", settings.ConfigPath };
+            if (settings.MaxRaids > 0) forwardArgs.AddRange(["--max-raids", settings.MaxRaids.ToString()]);
+            if (settings.RecordFrames) forwardArgs.Add("--record-frames");
+            if (settings.AiModel != null) forwardArgs.AddRange(["--ai-model",Path.GetFullPath(settings.AiModel)]);
+            if (settings.CastSpells) forwardArgs.Add("--cast-spells");
             if (settings.MaxSteps > 0)
             {
                 forwardArgs.Add("--max-steps");
@@ -560,7 +591,21 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         }
 
         var humanizer = new InputHumanizer();
-        var driver = new Win32GpgDriver(config, humanizer);
+        Action<Mat>? record = null;
+        if (settings.RecordFrames)
+        {
+            var folder = Path.Combine(config.LogsDirectory,$"raid-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-{Environment.ProcessId}");
+            Directory.CreateDirectory(folder);
+            Console.WriteLine($"Replay directory {folder}");
+            int index = 0;
+            record = frame =>
+            {
+                var file = Path.Combine(folder,$"raw{index++:D4}.png");
+                if (!Cv2.ImWrite(file,frame)) throw new IOException("Could not record frame.");
+                ClaraLog.Debug("RunCommand","FrameRecorded",("image",file));
+            };
+        }
+        var driver = new Win32GpgDriver(config, humanizer) { FrameRecorder = record };
         var window = driver.FindWindowOrThrow();
 
         using var cts = new CancellationTokenSource();
@@ -586,7 +631,13 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
             using var digitReader = new CocDigitReader(config.DigitsDirectory);
             var scheduler = new SessionScheduler(config.Session);
-            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler);
+            using var model = settings.AiModel == null ? null : new VillageDetector(settings.AiModel);
+            if (model?.IsHomeModel == true)
+                throw new ArgumentException("--ai-model expects a combat model. The home model loads automatically.");
+            var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,settings.CastSpells);
+            using var home = HomeVision.Load(Path.Combine(config.TemplatesDirectory, "..", "home.onnx"));
+            var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler,
+                tactical: tactical, maxRaids: settings.MaxRaids, home: home);
 
             ClaraLog.Info(
                 "RunCommand",
@@ -621,9 +672,9 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                             lastReport.Outcome,
                             Markup.Escape(lastReport.Detail));
 
-                        if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                        if (lastReport.StopRun || (settings.MaxSteps > 0 && step >= settings.MaxSteps))
                         {
-                            ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
+                            ClaraLog.Info("RunCommand", lastReport.StopRun ? lastReport.Outcome.ToString() : "ReachedMaxSteps", ("steps", step));
                             break;
                         }
                     }
@@ -641,9 +692,9 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                                 liveCtx.UpdateTarget(BuildDashboardTable(engine, lastReport, step));
                                 liveCtx.Refresh();
 
-                                if (settings.MaxSteps > 0 && step >= settings.MaxSteps)
+                                if (lastReport.StopRun || (settings.MaxSteps > 0 && step >= settings.MaxSteps))
                                 {
-                                    ClaraLog.Info("RunCommand", "ReachedMaxSteps", ("steps", step));
+                                    ClaraLog.Info("RunCommand", lastReport.StopRun ? lastReport.Outcome.ToString() : "ReachedMaxSteps", ("steps", step));
                                     break;
                                 }
                             }
@@ -656,7 +707,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 AnsiConsole.MarkupLine("[yellow]CLARA stopped by user interrupt (F10 / Ctrl+C).[/]");
             }
 
-            return 0;
+            return lastReport.StopRun && lastReport.Outcome != EngineStepOutcome.RaidLimitReached ? 3 : 0;
         }
         finally
         {
@@ -686,7 +737,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 : $"[green]Active ({session.RemainingInPhase.TotalMinutes:F1}m until break)[/]");
         table.AddRow(
             "Village Resources",
-            $"G: {res.Gold:N0} | E: {res.Elixir:N0} | DE: {res.DarkElixir:N0} | Builders: {res.FreeBuilders}/{res.TotalBuilders}");
+            res.ToString());
         table.AddRow(
             "Raids / Skips",
             $"Completed: {engine.Stats.RaidsCompleted} (Started: {engine.Stats.RaidsStarted}) | Skipped: {engine.Stats.BasesSkipped}");
@@ -1007,52 +1058,53 @@ public sealed class TestOcrCommand : Command<TestOcrSettings>
         using var eElixirMat = Slice(frame, rois.EnemyElixir);
         using var eDarkMat = Slice(frame, rois.EnemyDarkElixir);
 
-        var builders = reader.ReadBuilderCounter(vBuilderMat);
-        var village = new VillageResources(
-            reader.ReadNumber(vGoldMat),
-            reader.ReadNumber(vElixirMat),
-            reader.ReadNumber(vDarkMat),
-            builders?.FreeBuilders ?? 0,
-            builders?.TotalBuilders ?? 5);
-
-        var enemy = new EnemyLoot(
-            reader.ReadNumber(eGoldMat, allowTintedLoot: true),
-            reader.ReadNumber(eElixirMat, allowTintedLoot: true),
-            reader.ReadNumber(eDarkMat));
-
-        var econDecision = EconomyPlanner.Decide(village, config.Economy);
-        var matchDecision = LootEvaluator.Evaluate(enemy, nextCount: 0, config.LootFilter);
-
-        ClaraLog.Info(
-            "TestOcr",
-            "Evaluated",
-            ("image", imagePath),
-            ("vGold", village.Gold),
-            ("vElixir", village.Elixir),
-            ("vDark", village.DarkElixir),
-            ("builders", builders is null ? "unreadable" : $"{builders.Value.FreeBuilders}/{builders.Value.TotalBuilders}"),
-            ("econDecision", econDecision.Kind),
-            ("eGold", enemy.Gold),
-            ("eElixir", enemy.Elixir),
-            ("eDark", enemy.DarkElixir),
-            ("matchDecision", matchDecision.Kind));
-
+        using var detector = new ScreenDetector(config.TemplatesDirectory, config.TemplateMatchThreshold);
+        var screen = detector.Detect(frame).Screen;
         var table = new Table()
             .Border(TableBorder.Rounded)
             .Title($"[bold gold1]{ClaraBrandInfo.Acronym} OCR Readout & Decision Preview[/]")
             .AddColumn("Region")
             .AddColumn("Parsed Value");
+        table.AddRow("Screen", screen.ToString());
 
-        table.AddRow("Village Gold", village.Gold.ToString("N0"));
-        table.AddRow("Village Elixir", village.Elixir.ToString("N0"));
-        table.AddRow("Village Dark Elixir", village.DarkElixir.ToString("N0"));
-        table.AddRow("Village Builders", builders is null ? "Unreadable" : $"{builders.Value.FreeBuilders}/{builders.Value.TotalBuilders}");
-        table.AddRow("Economy Decision", $"{econDecision.Kind} ({econDecision.Currency}): {Markup.Escape(econDecision.Reason)}");
-        table.AddRow("Enemy Gold", enemy.Gold.ToString("N0"));
-        table.AddRow("Enemy Elixir", enemy.Elixir.ToString("N0"));
-        table.AddRow("Enemy Dark Elixir", enemy.DarkElixir.ToString("N0"));
-        table.AddRow("Matchmaking Decision", $"{matchDecision.Kind}: {Markup.Escape(matchDecision.Reason)}");
+        long? Counter(string name, Mat crop, bool enemy = false, bool tinted = false)
+        {
+            var result = reader.InspectCounter(crop, screen, enemy, tinted);
+            table.AddRow(name, result.Value?.ToString("N0") ?? result.Status);
+            return result.Value;
+        }
 
+        if (screen == GameScreen.HomeVillage)
+        {
+            var gold = Counter("Village Gold", vGoldMat);
+            var elixir = Counter("Village Elixir", vElixirMat);
+            var dark = Counter("Village Dark Elixir", vDarkMat);
+            var builders = reader.ReadBuilderCounter(vBuilderMat);
+            table.AddRow("Village Builders", builders is { } b ? $"{b.FreeBuilders}/{b.TotalBuilders}" : "Unreadable");
+            if (gold is long g && elixir is long e && dark is long d && builders is { } count)
+            {
+                var village = new VillageResources(g, e, d, count.FreeBuilders, count.TotalBuilders,
+                    StorageBars.BothFull(vGoldMat, vElixirMat, g, e));
+                var decision = EconomyPlanner.Decide(village, config.Economy);
+                table.AddRow("Economy Decision", $"{decision.Kind} ({decision.Currency}): {Markup.Escape(decision.Reason)}");
+            }
+        }
+        else if (screen is GameScreen.EnemyBaseScout or GameScreen.ActiveCombat)
+        {
+            var gold = Counter("Enemy Gold", eGoldMat, true, true);
+            var elixir = Counter("Enemy Elixir", eElixirMat, true, true);
+            var dark = Counter("Enemy Dark Elixir", eDarkMat, true);
+            if (screen == GameScreen.EnemyBaseScout && gold is long g && elixir is long e && dark is long d)
+            {
+                var decision = LootEvaluator.Evaluate(new EnemyLoot(g, e, d), 0, config.LootFilter);
+                table.AddRow("Matchmaking Decision", $"{decision.Kind}: {Markup.Escape(decision.Reason)}");
+            }
+        }
+        else
+        {
+            table.AddRow("Counters", "Unavailable on this screen");
+        }
+        ClaraLog.Info("TestOcr", "ScreenReadout", ("screen", screen));
         AnsiConsole.Write(table);
 
         if (!string.IsNullOrWhiteSpace(settings.ExportGlyphsDir))
@@ -1103,6 +1155,7 @@ public sealed class SimulateCommand : AsyncCommand<SimulateSettings>
             var simConfig = baseConfig with
             {
                 TemplatesDirectory = tempTemplates,
+                Economy = baseConfig.Economy with { MaxWallsPerDrainSession = 1, RequireBothStoragesFullForWalls = true },
                 Combat = baseConfig.Combat with { EarlyEndBattleIdleSeconds = 2 }
             };
 

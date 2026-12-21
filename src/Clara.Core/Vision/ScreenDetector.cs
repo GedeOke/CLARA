@@ -18,20 +18,34 @@ public enum GameScreen
     ArmyConfirmMenu,
     AttackMenu,
     CloudSearching,
-    HomeVillage
+    HomeVillage,
+    RewardChest,
+    StarBonusPopup,
+    ChestResult,
+    WallUpgradePopup
 }
 
 public static class ScreenTemplateNames
 {
+    public const string StarBonus = "star_bonus.png";
+    public const string StarClaim = "star_claim.png";
+    public const string ChestLeft = "chest_left.png";
+    public const string ChestRight = "chest_right.png";
     public const string DisconnectPopup = "disconnect_popup.png";
     public const string MaintenancePopup = "maintenance_popup.png";
     public const string UnderAttackPopup = "under_attack_popup.png";
+    public const string VictoryRewardBanner = "victory_reward_banner.png";
     public const string PickRewardBanner = "pick_reward_banner.png";
     public const string ReturnHomeButton = "return_home_btn.png";
     public const string NextBaseButton = "next_base_btn.png";
     public const string EndBattleButton = "end_battle_btn.png";
     public const string SurrenderButton = "surrender_btn.png";
     public const string BuilderMenuHeader = "builder_menu_header.png";
+    public const string WallTitle = "wall_title.png";
+    public const string WallConfirm = "wall_confirm.png";
+    public const string WallGold = "wall_gold.png";
+    public const string WallElixir = "wall_elixir.png";
+    public const string WallClose = "wall_close.png";
     public const string WallUpgradeRow = "wall_upgrade_row.png";
     public const string UpgradeGoldButton = "upgrade_gold_btn.png";
     public const string UpgradeElixirButton = "upgrade_elixir_btn.png";
@@ -53,6 +67,11 @@ public static class ScreenTemplateNames
         ReturnHomeButton,
         BuilderMenuHeader,
         WallUpgradeRow,
+        WallTitle,
+        WallConfirm,
+        WallGold,
+        WallElixir,
+        WallClose,
         UpgradeGoldButton,
         UpgradeElixirButton
     ];
@@ -157,12 +176,26 @@ public sealed class ScreenDetector : IDisposable
             return new ScreenDetectionResult(GameScreen.Unknown, 0.0, default);
         }
 
+        // A stale wall modal still shows the village attack button. Only expose the close target.
+        if (TryFindTemplate(frame, ScreenTemplateNames.WallTitle, out var wall, new Rect2D(350,68,420,47)) &&
+            TryFindTemplate(frame, ScreenTemplateNames.WallConfirm, out _, new Rect2D(850,580,160,60)) &&
+            TryFindTemplate(frame, ScreenTemplateNames.WallClose, out var close, new Rect2D(1080,50,130,90)))
+            return new ScreenDetectionResult(GameScreen.WallUpgradePopup,
+                Math.Min(wall.Confidence,close.Confidence),close.Bounds);
+
+        // The village attack button remains visible underneath the Star Bonus dialog.
+        if (TryFindTemplate(frame, ScreenTemplateNames.StarBonus, out var title, new Rect2D(390, 110, 580, 150)) &&
+            TryFindTemplate(frame, ScreenTemplateNames.StarClaim, out var claim, new Rect2D(530, 480, 300, 180)))
+            return new ScreenDetectionResult(GameScreen.StarBonusPopup,
+                Math.Min(title.Confidence, claim.Confidence), claim.Bounds);
+
         (string Template, GameScreen Screen)[] orderedChecks =
         [
             (ScreenTemplateNames.DisconnectPopup, GameScreen.DisconnectPopup),
             (ScreenTemplateNames.MaintenancePopup, GameScreen.MaintenancePopup),
             (ScreenTemplateNames.UnderAttackPopup, GameScreen.UnderAttackPopup),
             (ScreenTemplateNames.PickRewardBanner, GameScreen.PickRewardPopup),
+            (ScreenTemplateNames.VictoryRewardBanner, GameScreen.PickRewardPopup),
             (ScreenTemplateNames.ReturnHomeButton, GameScreen.BattleEndSummary),
             (ScreenTemplateNames.NextBaseButton, GameScreen.EnemyBaseScout),
             (ScreenTemplateNames.SurrenderButton, GameScreen.ActiveCombat),
@@ -219,6 +252,20 @@ public sealed class ScreenDetector : IDisposable
                 bestMissTemplate = templateName;
             }
         }
+
+        if (TryFindTemplate(frame, "chest_table.png", out var table, new Rect2D(340, 370, 260, 190)) &&
+            TryFindTemplate(frame, "chest_continue.png", out var next, new Rect2D(520, 550, 310, 150)))
+            return new ScreenDetectionResult(GameScreen.ChestResult,
+                Math.Min(table.Confidence, next.Confidence), next.Bounds);
+
+        if (TryFindTemplate(frame, "chest_opening.png", out var opening, new Rect2D(305, 410, 300, 250)))
+            return new ScreenDetectionResult(GameScreen.RewardChest, opening.Confidence, default);
+
+        // The chest lid, star count and reward change. Both sides of the table stay visible.
+        if (TryFindTemplate(frame, ScreenTemplateNames.ChestLeft, out var left, new Rect2D(80, 350, 310, 230)) &&
+            TryFindTemplate(frame, ScreenTemplateNames.ChestRight, out var right, new Rect2D(990, 230, 290, 270)))
+            return new ScreenDetectionResult(GameScreen.RewardChest,
+                Math.Min(left.Confidence, right.Confidence), default);
 
         ClaraLog.Warn(
             "ScreenDetector",

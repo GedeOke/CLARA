@@ -13,4 +13,5 @@ public readonly record struct VillageResources(
     long Elixir,
     long DarkElixir,
     int FreeBuilders,
-    int TotalBuilders);
+    int TotalBuilders,
+    bool BothStoragesFull = false);

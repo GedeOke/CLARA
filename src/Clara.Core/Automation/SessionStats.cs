@@ -1,6 +1,15 @@
-using Clara.Core.Economy;
-
 namespace Clara.Core.Automation;
+
+public readonly record struct VillageHud(long? Gold, long? Elixir, long? DarkElixir,
+    int? FreeBuilders, int? TotalBuilders)
+{
+    public override string ToString()
+    {
+        static string Display(long? value) => value?.ToString("N0") ?? "?";
+        var builders = FreeBuilders.HasValue && TotalBuilders.HasValue ? $"{FreeBuilders}/{TotalBuilders}" : "?";
+        return $"G: {Display(Gold)} | E: {Display(Elixir)} | DE: {Display(DarkElixir)} | Builders: {builders}";
+    }
+}
 
 public sealed class SessionStats
 {
@@ -17,7 +26,7 @@ public sealed class SessionStats
     public long TotalGoldLooted { get; set; }
     public long TotalElixirLooted { get; set; }
     public long TotalDarkElixirLooted { get; set; }
-    public VillageResources LastVillageResources { get; set; }
+    public VillageHud LastVillageResources { get; set; }
 
     public double GoldPerHour(DateTimeOffset now)
     {

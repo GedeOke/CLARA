@@ -12,6 +12,9 @@ public sealed class CocDigitReader : IDisposable
     private const int GlyphHeight = 28;
 
     private readonly Dictionary<char, Mat> _glyphTemplates = new();
+    private readonly Dictionary<char, List<Mat>> _hudVariants = new();
+    private readonly Dictionary<char, List<Mat>> _enemyVariants = new();
+    private readonly Mat? _bonusIcon;
     private bool _disposed;
 
     public CocDigitReader(string? digitsDirectory = null)
@@ -22,6 +25,8 @@ public sealed class CocDigitReader : IDisposable
         if (!string.IsNullOrWhiteSpace(digitsDirectory) && Directory.Exists(digitsDirectory))
         {
             customLoaded = LoadCustomGlyphOverrides(digitsDirectory);
+            var icon = Path.Combine(digitsDirectory, "enemy", "loot-bonus.png");
+            if (File.Exists(icon)) _bonusIcon = Cv2.ImRead(icon);
         }
 
         ClaraLog.Debug(
@@ -30,6 +35,74 @@ public sealed class CocDigitReader : IDisposable
             ("digitsDir", digitsDirectory ?? "built-in"),
             ("totalGlyphs", _glyphTemplates.Count),
             ("customOverrides", customLoaded));
+    }
+
+    public record Inspection(string Status, long? Value, double MinimumScore, int Glyphs);
+
+    public Inspection InspectCounter(Mat crop, GameScreen screen, bool enemy, bool tinted = false)
+    {
+        var visible = enemy
+            ? screen is GameScreen.EnemyBaseScout or GameScreen.ActiveCombat
+            : screen == GameScreen.HomeVillage;
+        return visible ? Inspect(crop, tinted, enemy) : new("unavailable", null, 0, 0);
+    }
+
+    private Mat CounterMask(Mat crop, bool tinted, bool enemy)
+    {
+        // The bonus icon sits between the already adjusted amount and the 2x badge.
+        // Its presence also changes dark elixir from white to yellow.
+        if (enemy && crop.Channels() == 3 && _bonusIcon != null && crop.Width >= 100 &&
+            TemplateMatcher.FindBest(crop, _bonusIcon, .70) is { Found: true } bonus &&
+            bonus.Bounds.X > 18 && bonus.Bounds.Y is >= 5 and <= 12)
+        {
+            using var amount = new Mat(crop, new Rect(0, 0, bonus.Bounds.X - 2, crop.Height));
+            var yellow = new Mat();
+            Cv2.InRange(amount, new Scalar(0, 205, 205), new Scalar(155, 255, 255), yellow);
+            // The left edge of the loot ROI includes part of the gold coin.
+            Cv2.Rectangle(yellow, new Rect(0, 0, 7, yellow.Height), Scalar.Black, -1);
+            using var leadingDigit = new Mat(yellow, new Rect(8, 0, 8, yellow.Height));
+            if (Cv2.CountNonZero(leadingDigit) >= 12) return yellow;
+            yellow.Dispose();
+        }
+        return ExtractWhiteGlyphMask(crop, tinted);
+    }
+
+    public Inspection Inspect(Mat crop, bool tinted = false, bool enemy = false)
+    {
+        if (crop.Empty()) return new("missing", null, 0, 0);
+        using var mask = CounterMask(crop, tinted, enemy);
+        var boxes = SegmentGlyphBoxes(mask);
+        if (boxes.Count == 0) return new("missing", null, 0, 0);
+        if (enemy && _enemyVariants.Count > 0)
+        {
+            // Loot is left-aligned. Stop before detached scenery beyond the last group.
+            // The spaces between thousands are narrower than one digit height.
+            for (var i = 1; i < boxes.Count; i++)
+            {
+                if (boxes[i].X - boxes[i - 1].Right <= boxes[i - 1].Height) continue;
+                boxes.RemoveRange(i, boxes.Count - i);
+                break;
+            }
+        }
+        var text = new StringBuilder();
+        var minimum = 1.0;
+        foreach (var box in boxes)
+        {
+            if (box.X == 0 || box.Y == 0 || box.Right == mask.Width || box.Bottom == mask.Height)
+                return new("clipped", null, 0, boxes.Count);
+            using var glyph = new Mat(mask, box);
+            using var normalized = NormalizeBinaryGlyph(glyph);
+            var best = _glyphTemplates.Where(g => char.IsAsciiDigit(g.Key))
+                .Select(g => (Digit: g.Key, Score: Score(normalized, g.Key, g.Value, enemy)))
+                .OrderByDescending(g => g.Score).Take(2).ToArray();
+            minimum = Math.Min(minimum, best[0].Score);
+            if (minimum < 0.5 || best[0].Score - best[1].Score < 0.05)
+                return new("ambiguous", null, minimum, boxes.Count);
+            text.Append(best[0].Digit);
+        }
+        return long.TryParse(text.ToString(), out var number)
+            ? new("candidate", number, minimum, boxes.Count)
+            : new("overflow", null, minimum, boxes.Count);
     }
 
     public long ReadNumber(Mat bgrRoi, bool allowTintedLoot = false)
@@ -48,28 +121,43 @@ public sealed class CocDigitReader : IDisposable
 
     public BuilderCounterReading? ReadBuilderCounter(Mat bgrRoi)
     {
-        var text = ReadTokens(bgrRoi, allowSlash: true, allowTintedLoot: false, out var boxCount);
-        var slashIndex = text.IndexOf('/');
-        if (slashIndex <= 0 || slashIndex >= text.Length - 1)
+        if (bgrRoi.Empty()) return null;
+        using var mask = ExtractWhiteGlyphMask(bgrRoi);
+        var boxes = SegmentGlyphBoxes(mask);
+        if (boxes.Count != 3) return null;
+
+        using var separator = new Mat(mask, boxes[1]);
+        if (!IsBuilderSeparator(separator)) return null;
+
+        int? Digit(Rect box)
         {
-            ClaraLog.Debug("CocDigitReader", "ReadBuildersUnreadable", ("tokens", text), ("boxes", boxCount));
-            return null;
+            using var glyph = new Mat(mask, box);
+            using var normalized = NormalizeBinaryGlyph(glyph);
+            return ClassifyGlyph(normalized, allowSlash: false) - '0';
         }
 
-        var left = text[..slashIndex];
-        var right = text[(slashIndex + 1)..];
+        var free = Digit(boxes[0]);
+        var total = Digit(boxes[2]);
+        if (free == null || total is not (> 0 and <= 7) || free > total) return null;
+        ClaraLog.Debug("CocDigitReader", "ReadBuilders", ("free", free), ("total", total));
+        return new BuilderCounterReading(free.Value, total.Value);
+    }
 
-        if (int.TryParse(left, out var free) &&
-            int.TryParse(right, out var total) &&
-            total > 0 &&
-            free >= 0 &&
-            free <= total)
+    private static bool IsBuilderSeparator(Mat glyph)
+    {
+        // A slash slopes left down the whole glyph. A seven also has a horizontal top stroke.
+        if (glyph.Width >= glyph.Height || glyph.Width < 4) return false;
+        int first = 0, last = 0;
+        for (int y = 0; y < glyph.Height; y++)
         {
-            ClaraLog.Debug("CocDigitReader", "ReadBuilders", ("free", free), ("total", total));
-            return new BuilderCounterReading(free, total);
+            using var row = glyph.Row(y);
+            var span = Cv2.BoundingRect(row);
+            if (span.Width == 0 || span.Width * 4 > glyph.Width * 3) return false;
+            int center = span.X + span.Width / 2;
+            if (y == 0) first = center;
+            last = center;
         }
-
-        return null;
+        return first - last >= glyph.Width * .4;
     }
 
     public int ExportSegmentedGlyphs(Mat bgrRoi, string outputDirectory)
@@ -124,7 +212,12 @@ public sealed class CocDigitReader : IDisposable
             mat.Dispose();
         }
 
+        _bonusIcon?.Dispose();
         _glyphTemplates.Clear();
+        foreach (var variants in _hudVariants.Values.Concat(_enemyVariants.Values))
+            foreach (var glyph in variants) glyph.Dispose();
+        _hudVariants.Clear();
+        _enemyVariants.Clear();
         _disposed = true;
     }
 
@@ -171,7 +264,7 @@ public sealed class CocDigitReader : IDisposable
                 continue;
             }
 
-            var score = ComputeBinaryIoU(normalizedGlyph, template);
+            var score = Score(normalizedGlyph, symbol, template);
             if (score > bestScore)
             {
                 bestScore = score;
@@ -180,6 +273,16 @@ public sealed class CocDigitReader : IDisposable
         }
 
         return bestScore >= 0.32 ? bestChar : null;
+    }
+
+    private double Score(Mat glyph, char symbol, Mat template, bool enemy = false)
+    {
+        var score = ComputeBinaryIoU(glyph, template);
+        var samples = enemy ? _enemyVariants : _hudVariants;
+        if (samples.TryGetValue(symbol, out var variants))
+            foreach (var candidate in variants)
+                score = Math.Max(score, ComputeBinaryIoU(glyph, candidate));
+        return score;
     }
 
     private static double ComputeBinaryIoU(Mat a, Mat b)
@@ -266,6 +369,15 @@ public sealed class CocDigitReader : IDisposable
             }
         }
 
+        // A reflection on the left of the storage bar can form a thin diagonal.
+        // Only discard an isolated leading streak, never a wide digit within the number.
+        if (merged.Count > 1 && merged[0].Width >= 2 * merged[0].Height &&
+            merged[1].Left - merged[0].Right > merged[0].Height)
+        {
+            using var streak = new Mat(binaryMask, merged[0]);
+            if (Cv2.CountNonZero(streak) < streak.Total() * 0.35)
+                merged.RemoveAt(0);
+        }
         return merged;
     }
 
@@ -312,12 +424,27 @@ public sealed class CocDigitReader : IDisposable
         }
     }
 
+    private static void LoadVariants(string path, char digit, Dictionary<char, List<Mat>> samples)
+    {
+        if (!File.Exists(path)) return;
+        using var strip = Cv2.ImRead(path, ImreadModes.Grayscale);
+        if (strip.Height != GlyphHeight || strip.Width % GlyphWidth != 0) return;
+
+        var variants = new List<Mat>();
+        for (var x = 0; x < strip.Width; x += GlyphWidth)
+            variants.Add(new Mat(strip, new Rect(x, 0, GlyphWidth, GlyphHeight)));
+        samples[digit] = variants;
+    }
+
     private int LoadCustomGlyphOverrides(string digitsDirectory)
     {
         var loadedCount = 0;
         for (var digit = 0; digit <= 9; digit++)
         {
-            if (TryOverrideGlyph((char)('0' + digit), Path.Combine(digitsDirectory, $"{digit}.png")))
+            var symbol = (char)('0' + digit);
+            LoadVariants(Path.Combine(digitsDirectory, "enemy", $"{digit}.png"), symbol, _enemyVariants);
+            LoadVariants(Path.Combine(digitsDirectory, $"{digit}.hud.png"), symbol, _hudVariants);
+            if (TryOverrideGlyph(symbol, Path.Combine(digitsDirectory, $"{digit}.png")))
             {
                 loadedCount++;
             }

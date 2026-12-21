@@ -6,6 +6,8 @@ publish/
 releases/
 TestResults/
 .nuget/
+/models/
+__pycache__/
 .dotnet-home/
 *.user
 *.suo

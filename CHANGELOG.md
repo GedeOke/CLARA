@@ -4,6 +4,92 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.11.2] - 2026-12-21
+
+### Fixed
+- [Hotfix] prevent spell lockout on pre-cast abort, fix combat tracker staleness resets, filter out-of-bounds targets before DistinctBy, and guard pre-cast ONNX detection errors
+- [Hotfix] skip enemy bases with unreadable deployment boundaries (up to 2 consecutive) instead of aborting, and recover obscured home HUD via watchdog Escape
+- [Hotfix] align selected wall row price reads, relax StorageBars full check to 50k increments, gate HomeVision inference on multi-match ambiguity, allow auto building upgrades while saving for full-storage walls, and retry false-positive building rows
+- [Hotfix] pad border crops in `train-home.py` via `home_data.crop_patch`
+
+### Changed
+- [Update] support 7 builders (Goblin Builder), register `wall_close.png` in `CoreTemplates`, and validate CLI `--max-steps` / `--cast-spells` flags early
+
+## [1.11.1] - 2026-12-17
+
+### Fixed
+- [Hotfix] calibrate village gold and selected Lightning cards from live captures
+
+## [1.11.0] - 2026-12-17
+
+### Added
+- [Add] add local YOLO home detection for wall rows, upgrade buttons and collectors
+
+## [1.10.3] - 2026-12-17
+
+### Fixed
+- [Hotfix] gate wall upgrades on both full storage bars and retry uncertain farming reads
+
+## [1.10.2] - 2026-12-16
+
+### Fixed
+- [Hotfix] fix builder slash detection, partial HUD farming and bonus loot OCR
+
+## [1.10.1] - 2026-12-15
+
+### Fixed
+- [Hotfix] fix spell selection, deferred cast verification and village OCR in bounded farming sessions
+
+## [1.10.0] - 2026-12-15
+
+### Added
+- [Add] add local tactical AI, battle replay, heatmaps and opt-in spell casting
+
+## [1.9.2] - 2026-12-15
+
+### Fixed
+- [Hotfix] fix reward chest recovery, deployment boundaries and siege card recognition
+
+## [1.9.1] - 2026-12-15
+
+### Fixed
+- [Hotfix] fix deployment boundaries and limit troop drops by visible card counts
+## [1.9.0] - 2026-12-14
+
+### Added
+- [Add] add smart wall upgrades with price checks, verified debits and automatic farming resume
+## [1.8.4] - 2026-12-14
+
+### Fixed
+- [Hotfix] fix partial scout skips, reward confirmation and farming HUD readings
+## [1.8.3] - 2026-12-14
+
+### Fixed
+- [Hotfix] fix village and enemy HUD readings and resume farming with verified partial counters
+## [1.8.2] - 2026-12-14
+
+### Fixed
+- [Hotfix] fix enemy loot OCR, bound unreadable HUD retries and recognize victory rewards
+## [1.8.1] - 2026-12-14
+
+### Fixed
+- [Hotfix] fix village digit 3 and Dark Elixir glare, gate OCR by screen and defer actions on unreadable counters
+## [1.8.0] - 2026-12-14
+
+### Added
+- [Add] add confirmed outcome scoring and historical income comparisons
+## [1.7.0] - 2026-12-14
+
+### Added
+- [Add] add offline village export intake, snapshot reconciliation and OCR inspection
+## [1.6.0] - 2026-12-14
+
+### Added
+- [Add] add local SQLite forecast history, frozen explanations and village deletion
+## [1.5.0] - 2026-12-14
+
+### Added
+- [Add] add offline building and wall schedule comparisons
 ## [1.4.1] - 2026-12-14
 
 ### Fixed
@@ -50,12 +136,3 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `EconomyPlanner` enforcing `minimumReserveGold` protection, dedicated 1-builder wall reservation (`reserveBuilderForWalls`), wall dumping, and auto-suggested building upgrades.
 - `CocDigitReader` HSV white-glyph resource and builder counter (`Free/Total`) OCR, `TemplateMatcher` with non-maximum suppression, and `ScreenDetector`.
 - `AutoFarmEngine` finite state machine supporting `CollectorRing` perimeter deployment, early loot-stall surrender, randomized break scheduling, and stuck-screen watchdog captures.
-
-
-
-
-
-
-
-
-

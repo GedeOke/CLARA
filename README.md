@@ -15,6 +15,10 @@
 
 ---
 
+## Local tactical analysis
+
+The bundled home detector ranks collector and wall controls during `run`. Use [the tactical guide](docs/tactical-ai.md) to inspect its predictions, prepare an optional combat model and replay captures. The `analyze` command never sends game input. Combat spell casting requires a combat model and `--cast-spells`.
+
 ## Why CLARA Exists
 
 Clash of Clans removed troop training timers, spell brewing queues, and hero recovery cooldowns in the *Clash Anytime* update. Armies are ready instantaneously, which shifts unattended farming constraints from army timers to three new bottlenecks:
@@ -76,6 +80,75 @@ dotnet test Clara.sln
 dotnet run --project src/Clara.Cli -- simulate --steps 11
 ```
 
+## Offline village planning
+
+From the extracted Windows release, try the included fictional scenario. All planning commands print JSON and work without opening the game. For a source build replace `.\clara.exe` with `dotnet run --project src/Clara.Cli --`.
+
+```powershell
+.\clara.exe plan --scenario docs/examples/plan.json
+```
+
+The example compares saving with buying one wall immediately. Saving finishes the building at 18:00 UTC. Buying the wall first finishes at 22:00 UTC. The four-hour difference assumes 500,000 gold per hour. Edit a copy of the example to model your own village.
+
+- Use whole Gold or Elixir units, UTC timestamps and integer seconds. Give the target a stable instance ID and the **destination** level. Confirm costs, builder availability, prerequisites and reserve yourself. A builder with `wallsOnly: true` cannot start a building.
+- Use `null` for unknown income. Zero means no income. Optional `lowIncomePerHour` and `highIncomePerHour` run separate cases. If rankings disagree Clara withholds a winner. The default finish deadline is seven days. Set `horizonSeconds` to change it.
+- A comparison is hypothetical. The following commands save the example locally, replay it and compare changes without rewriting the original.
+
+```powershell
+$f = .\clara.exe plan --scenario docs/examples/plan.json --save | ConvertFrom-Json
+.\clara.exe history --village demo
+.\clara.exe explain --forecast $f.id --replay
+.\clara.exe explain --forecast $f.id --compare my-edited-plan.json
+```
+
+### Import and inspect
+
+```powershell
+.\clara.exe import --file village.json
+.\clara.exe snapshot --village '#YOURTAG'
+.\clara.exe inspect --image village.png --digits assets/digits
+.\clara.exe inspect --image counter.png --crop
+```
+
+The supported [public export sample](https://gist.github.com/FireSquid6/17d56e08a5a7746ca1be5c215090420f) has a tag, Unix timestamp and Home Village buildings with data, lvl and optional cnt or timer. Other sections are ignored. Timers yield estimated finishes. Grouped rows do not identify individual buildings. If snapshots disagree at the same instant, use `snapshot --village '#YOURTAG' --select ID` with the chosen inventory hash. An optional scenario field `"evidenceIds": ["HASH"]` links a saved plan to that village's selected snapshot as of the scenario time.
+
+Inspection reads a 16:9 game screenshot using default regions or a pre-cropped counter. Home Village readings stay separate from `enemyLoot`, which is populated only on recognized scout and combat screens. The bundled digit bank loads by default. Optional normalized masks such as `3.hud.png` supplement the original digit templates. Scores measure glyph overlap. Confirm candidates manually. Neither a screenshot nor an inventory automatically fills current balances or builder availability.
+
+On a scout, `clara inspect --image <path>` reports `deployment.cardCounts` for the first ten card positions and candidate drop points in 1280 × 720 coordinates. The reader also accepts native-size scout crops with the End Battle and Next buttons visible. A null count means no reliable multiplier or supported siege template. Hero cards normally have no multiplier. Only configured troop slots are considered for troop drops.
+
+After zooming out, Clara looks for diagonal red boundary segments on both sides of the base and chooses points outside their outer envelope. If the outline or all troop counts are missing, it stops the search. A card is selected once. A follow-up batch requires a smaller positive count consistent with the previous batch. Unknown or unchanged counts do not authorize more taps on that card. Hero ability activation is separate.
+
+Smart Wall Upgrade uses the English 1280 × 720 layout. It compares the price in the Builder list with the confirmation dialog and requires a matching wall title, Confirm label and Gold or Elixir icon. A missing or conflicting payment signal stops the run. After a tap, Clara counts a wall only when the selected balance drops by the quoted price and the other balance stays unchanged. If verification fails, check the village before restarting. The payment may already have gone through.
+
+Enemy digit variants live under `assets/digits/enemy`. Each digit PNG contains a horizontal strip of 20 by 28 binary samples. Keep these assets with the executable. After three scout checks, Clara can attack when visible loot alone meets the filter. If two counters are readable and at least one is positive but the target is unconfirmed, Clara can skip it within the configured Next budget. Otherwise unresolved partial or missing loot triggers End Battle and stops the CLI with exit code 3. Three missing village readings or three combat checks without deployment context also stop the run. After deployment, unreadable frames do not advance the stall counter. The configured battle deadline still applies. Session loot estimates use the last readable counters and may undercount later gains. Check the battle summary for the actual payout.
+
+### Check a forecast against a result
+
+Save a forecast **before** the observed start. After confirming what happened, write the following fields to a local file, replacing the example values. Use UTC whole seconds. The selected option is `save` or `wall`. Omit income if the interval is incomplete.
+
+```json
+{
+  "forecastId": "saved forecast ID",
+  "villageId": "demo",
+  "targetId": "building-1",
+  "level": 2,
+  "option": "wall",
+  "actualStartUtc": "2026-12-14T16:15:00Z",
+  "income": {"fromBalance":7000000,"toBalance":9000000,"spent":0,"bonuses":0,"seconds":15300,"capped":false}
+}
+```
+
+```powershell
+.\clara.exe outcome --file result.json
+.\clara.exe evaluate --village demo
+```
+
+Submitting a correction appends another observation. Evaluation uses the latest submission for each forecast. Set `changedPlan` to true if assumptions changed. If only completion bounds are known, provide `lastUnfinishedUtc` or `finishedByUtc` and leave the start null. These cases do not count toward start-time accuracy.
+
+Coverage is the fraction with scored starts. Errors are absolute seconds. The comparison rate uses the median of earlier confirmed, uncapped income intervals in that village and currency. Each interval ends at the observed start and excludes bonuses while adding back spending. Compare the two errors on the same paired sample. No suggestion automatically changes the configuration.
+
+History lives in `%LOCALAPPDATA%\CLARA\history.db`. Use `--db FILE` to isolate a test database. Keep database files and backups private. To permanently delete one village from the active database, repeat its ID with `forget --village ID --confirm ID`. Backups are separate.
+
 ## One-Time UI Template Calibration
 
 Monitor DPI scaling and window borders vary slightly across Windows setups, so CLARA crops UI button templates directly from your own Google Play Games PC window once before running live raids:
@@ -125,7 +198,7 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `clara capture [-o <path>]` | Capture the Clash of Clans client area normalized to `1280x720`. |
 | `clara calibrate check` | Display calibration status for all required and optional template PNGs. |
 | `clara calibrate crop -i <png> -n <name> -x <px> -y <px> --width <px> --height <px>` | Slice a template directly from a `1280x720` capture into `assets/templates/`. |
-| `clara test-ocr -i <png> [--export-glyphs <dir>]` | Parse village and enemy resource counters and preview `EconomyPlanner` + `LootEvaluator` decisions. |
+| `clara test-ocr -i <png> [--export-glyphs <dir>]` | Read counters for the detected screen only. Preview decisions only for complete village or scouting readings. |
 | `clara simulate [-s <steps>]` | Run an offline synthetic raid, wall-dump, and building-upgrade simulation. |
 
 ## Configuration Reference (`config/appsettings.json`)
@@ -136,10 +209,18 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `lootFilter.mode` | `"Any"` | `Any` attacks when combined Gold+Elixir, paired Gold & Elixir, or Dark Elixir meets threshold. `GoldAndElixir` requires both Gold and Elixir floors simultaneously. |
 | `lootFilter.minCombinedGoldElixir` | `1300000` | Combined Gold + Elixir floor for `Any` mode. |
 | `lootFilter.maxNextCount` | `40` | Maximum `Next` skips per search cycle before returning home to protect village Gold. |
-| `economy.enableWallDump` | `true` | Dump excess Gold or Elixir into walls via the top-bar Builder Suggestion menu. |
+| `economy.enableWallDump` | `true` | Use Gold or Elixir for verified wall upgrades from the Builder menu. |
+| `economy.requireBothStoragesFullForWalls` | `true` | Wait for both full bars before starting a wall visit. This replaces the fixed triggers. CLARA checks the left edges of both bars and requires amounts in multiples of 100,000 because near-full bars can look identical. This is a visual estimate. |
+| `economy.enableAutoBuildingUpgrade` | `false` | Save balances for walls. Older custom configs must opt into the full-bar rule explicitly. |
+| `economy.enableWallDrainMode` | `true` | Recheck both balances and the wall price before each additional upgrade. |
+| `economy.maxWallsPerDrainSession` | `12` | Stop upgrading at this many verified walls and resume farming. The budget resets after a completed raid. |
+| `economy.wallDrainStopGold` / `wallDrainStopElixir` | `2000000` | Keep at least this much of each resource in drain mode, or its minimum reserve if higher. |
 | `economy.reserveBuilderForWalls` | `true` | Keeps 1 free builder dedicated to wall upgrades; building upgrades require `FreeBuilders >= 2`. |
 | `economy.minimumReserveGold` | `1000000` | Gold floor never spent on upgrades so matchmaking `Next` fees stay funded. |
 | `combat.strategy` | `"CollectorRing"` | `CollectorRing` distributes drops around the isometric diamond perimeter; `FourSideSpam` groups drops per flank. |
+| `combat.troopSlotCount` | `2` | Troop and siege slots before heroes. Match this to the army layout. |
+| `combat.dropsPerRound` | `24` | Upper limit per batch, also capped by the visible count and available points. |
+| `combat.maxDeployWaves` | `3` | Maximum batches per card, including the first. |
 | `combat.earlyEndBattleIdleSeconds` | `10` | Seconds of unchanged enemy loot before CLARA surrenders early to maximize loot per hour. |
 | `session.minActiveMinutes` / `maxActiveMinutes` | `42` / `68` | Randomized active farming window duration before entering a cooldown break. |
 | `session.minBreakMinutes` / `maxBreakMinutes` | `15` / `28` | Randomized break window duration between active farming sessions. |
