@@ -64,6 +64,23 @@ public static class DeploymentVision
 
     // Fit the two isometric directions, then take the outer envelope. Interior scenery,
     // holes and concave pockets cannot produce a drop inside the detected perimeter.
+    public static bool RedWarning(Mat frame)
+    {
+        if (frame.Width != 1280 || frame.Height != 720) return false;
+        using var strip = new Mat(frame, new Rect(440, 220, 490, 45));
+        using var mask = new Mat();
+        Cv2.InRange(strip, new Scalar(0, 0, 195), new Scalar(65, 60, 255), mask);
+        using var columns = new Mat();
+        Cv2.Reduce(mask, columns, ReduceDimension.Row, ReduceTypes.Max, -1);
+        return Cv2.CountNonZero(mask) >= 1800 && Cv2.CountNonZero(columns) >= 300;
+    }
+
+    public static Point2D NearEdge(Point2D point, int radius)
+    {
+        int distance = (int)Math.Ceiling(radius - Math.Abs(point.Y - 360) * 1.3);
+        return point with { X = 680 + Math.Sign(point.X - 680) * Math.Max(Math.Abs(point.X - 680), distance) };
+    }
+
     public static IReadOnlyList<Point2D> OutsideBoundary(Mat frame)
     {
         if (frame.Empty() || frame.Width < 1100 || frame.Height < 600) return [];
@@ -125,6 +142,10 @@ public static class DeploymentVision
                 }
                 var distance = Math.Max(limit, (int)Math.Ceiling(outer) + 38);
                 if (outer < 160 || distance + Math.Abs(dy) * 1.3 > 510) continue;
+                // Decorations may conceal a corner, leaving only interior diagonals.
+                // Retain the detected exclusion hull and a minimum isometric radius.
+                if (frame.Width == 1280 && frame.Height == 720)
+                    distance = Math.Max(distance, (int)Math.Ceiling(465 - Math.Abs(dy) * 1.3));
                 var px = cx + side * distance;
                 var py = cy + dy;
                 if (px < 270 && py < 240 || px > 1030 && py < 195 || px > 1030 && py > 480) continue;

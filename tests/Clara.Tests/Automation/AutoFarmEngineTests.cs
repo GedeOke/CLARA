@@ -759,6 +759,21 @@ public sealed class AutoFarmEngineTests : IDisposable
     }
 
     [Fact]
+    public void OccludedPerimeterKeepsDropsOutsideInnerBuildingLines()
+    {
+        using var frame = DeploymentFrame("ten", false);
+        Point[] inner = [new(680, 130), new(960, 340), new(680, 550), new(400, 340)];
+        Cv2.Polylines(frame, new[] { inner }, true, new Scalar(20, 30, 210), 1);
+        var points = DeploymentVision.OutsideBoundary(frame);
+        Assert.NotEmpty(points);
+        Assert.All(points, p => Assert.True(Math.Abs(p.X - 680) + Math.Abs(p.Y - 360) * 1.3 >= 465));
+        Assert.False(DeploymentVision.RedWarning(frame));
+        for (int x = 440; x < 920; x += 12)
+            Cv2.Rectangle(frame, new Rect(x,230,8,12), new Scalar(10,20,240), -1);
+        Assert.True(DeploymentVision.RedWarning(frame));
+    }
+
+    [Fact]
     public void BoundaryRejectsScatteredRedDecorations()
     {
         using var frame = DeploymentFrame("ten", false);

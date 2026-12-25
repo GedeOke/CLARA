@@ -1031,6 +1031,19 @@ public sealed class AutoFarmEngine
                 var next = ReadTroopCount(frame, slot);
                 // An unchanged, increasing or impossible reading cannot authorize another batch.
                 if (next is not > 0 || next >= remaining || next < remaining - count) break;
+                if (DeploymentVision.RedWarning(feedback))
+                {
+                    _reviews?.Save("red-zone", feedback, new Rect2D(440,220,490,45));
+                    // A partial debit does not identify the failed taps. Retire that
+                    // entire batch and move remaining legal candidates outwards.
+                    var outer = points.Where(p => !used.Contains(p))
+                        .Select(p => DeploymentVision.NearEdge(p, 493))
+                        .Where(p => !used.Contains(p) && !(p.X < 270 && p.Y < 240) &&
+                            !(p.X > 1030 && p.Y > 480)).Distinct().ToArray();
+                    if (outer.Length == 0) break;
+                    points = outer;
+                    used.Clear();
+                }
                 remaining = next;
             }
         }
