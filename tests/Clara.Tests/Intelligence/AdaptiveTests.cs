@@ -56,6 +56,40 @@ public class AdaptiveTests
     }
 
     [Fact]
+    public void HealthBarsExcludeHudAndTallObjects()
+    {
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        Cv2.Rectangle(frame,new Rect(540,245,22,3),new Scalar(45,210,50),-1);
+        Cv2.Rectangle(frame,new Rect(240,240,22,20),new Scalar(45,210,50),-1);
+        Cv2.Rectangle(frame,new Rect(240,645,22,3),new Scalar(45,210,50),-1);
+        Assert.Equal(new Point(551,270), Assert.Single(AttackPlanner.HealthBars(frame)));
+    }
+
+    [Fact]
+    public void CappedGoldHonorsManualAndFilterAndSkipLimit()
+    {
+        var filter = new LootFilterConfig { MinGold = 600000, MinElixir = 600000, MaxNextCount = 2 };
+        var rich = new EnemyLoot(2000000, 100, 0);
+        Assert.Equal(MatchDecisionKind.Attack, LootEvaluator.Evaluate(rich, 2, filter, true, false).Kind);
+        Assert.Equal(MatchDecisionKind.NextBase, LootEvaluator.Evaluate(rich, 1,
+            filter with { Mode = LootFilterMode.GoldAndElixir }, true, false).Kind);
+    }
+
+    [Fact]
+    public void DarkBonusOnlyCountsWhenThereIsRoom()
+    {
+        var filter = new LootFilterConfig { MinDarkElixir = 5000, MaxNextCount = 40 };
+        var raid = new EnemyLoot(395425,682198,7668);
+        Assert.Equal(MatchDecisionKind.Attack, LootEvaluator.Evaluate(raid,0,filter).Kind);
+        Assert.Equal(MatchDecisionKind.NextBase, LootEvaluator.Evaluate(raid,0,filter,darkFull:true).Kind);
+        using var bar = new Mat(32,123,MatType.CV_8UC3,new Scalar(51,13,39));
+        Assert.True(Clara.Core.Vision.StorageBars.DarkFull(bar,300000));
+        Assert.False(Clara.Core.Vision.StorageBars.DarkFull(bar,299999));
+        Cv2.Rectangle(bar,new Rect(0,0,5,32),Scalar.Black,-1);
+        Assert.False(Clara.Core.Vision.StorageBars.DarkFull(bar,300000));
+    }
+
+    [Fact]
     public void NearbyTroopsBreakThreatTie()
     {
         var pipeline = new TacticalPipeline();

@@ -86,7 +86,7 @@ public sealed class AutoFarmEngine
     private int _stepSequence;
     private readonly VillageMemory _memory = new();
     private readonly ReviewQueue? _reviews;
-    private bool _goldFull, _elixirFull, _partialRaid;
+    private bool _goldFull, _elixirFull, _darkFull, _partialRaid, _missingFinalCounters;
     private string? _flank;
     private DateTimeOffset _cycleStart;
     private readonly string? _analytics;
@@ -310,12 +310,13 @@ public sealed class AutoFarmEngine
 
         _consecutiveUnknownScreens = 0;
         _readFailures = 0;
-        if (_home != null && _memory.Update(_home.Inspect(frame)))
+        var objects = _home?.Inspect(frame) ?? [];
+        if (_memory.Update(objects))
         {
             _reviews?.Save("layout-change", frame);
             ClaraLog.Info("HomeVision", "LayoutChanged");
         }
-        if (await CollectResourceBubbleAsync(frame, ct))
+        if (await CollectResourceBubbleAsync(frame, objects, ct))
             return new EngineStepReport(EngineStepOutcome.CollectedResource,GameScreen.HomeVillage,
                 "Collected resource. Refreshing village before further input.");
 
@@ -496,7 +497,10 @@ public sealed class AutoFarmEngine
         var (g, e) = WallBalances(selected);
         var quote = ReadWallNumber(selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
         if (g is not long gold || e is not long elixir || quote is not long price || price <= 0)
+        {
+            _reviews?.Save("wall-quote", selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
             return StopWall($"Uncertain wall quote or balance G={g} E={e} price={quote}.");
+        }
 
         var config = _config.Economy;
         bool firstWall = _wallsDrainedInVisit == 0;
@@ -537,7 +541,10 @@ public sealed class AutoFarmEngine
             !Matches(ScreenTemplateNames.WallConfirm, new Rect2D(870, 588, 110, 41)) ||
             !Matches(icon, new Rect2D(975, 627, 64, 48)) ||
             IsButtonCostUnaffordableRed(modal, cost) || ReadWallNumber(modal, cost) != price)
+        {
+            _reviews?.Save("wall-confirmation", modal, cost);
             return StopWall($"Wall confirmation does not match {price} {currency}. No payment sent.");
+        }
 
         await TapInsideAsync(new Rect2D(883, 606, 80, 48), ct);
         var expectedGold = gold - (payGold ? price : 0);
@@ -549,7 +556,11 @@ public sealed class AutoFarmEngine
             var screen = _detector.Detect(after).Screen;
             if (screen != GameScreen.BuilderSuggestionMenu) continue;
             var balance = WallBalances(after);
-            if (balance.Gold != expectedGold || balance.Elixir != expectedElixir) continue;
+            if (balance.Gold != expectedGold || balance.Elixir != expectedElixir)
+            {
+                if (attempt == 2) _reviews?.Save("wall-debit", modal, cost, after);
+                continue;
+            }
 
             Stats.WallsUpgraded++;
             Stats.LastVillageResources = Stats.LastVillageResources with { Gold = expectedGold, Elixir = expectedElixir };
@@ -807,7 +818,7 @@ public sealed class AutoFarmEngine
         var (gold, elixir, dark) = ReadEnemyCounters(frame);
         // All filter predicates are monotone. Missing counters can only increase this lower bound.
         var enemyLoot = new EnemyLoot(gold ?? 0, elixir ?? 0, dark ?? 0);
-        var decision = LootEvaluator.Evaluate(enemyLoot, _currentNextCount, _config.LootFilter, _goldFull, _elixirFull);
+        var decision = LootEvaluator.Evaluate(enemyLoot, _currentNextCount, _config.LootFilter, _goldFull, _elixirFull, _darkFull);
         var partial = gold == null || elixir == null || dark == null;
         if (partial)
         {
@@ -861,6 +872,7 @@ public sealed class AutoFarmEngine
 
         _currentNextCount = 0;
         _partialRaid = partial;
+        _missingFinalCounters = true;
         _activeRaidInitialLoot = enemyLoot;
         _lastValidLoot = enemyLoot;
         _lastObservedRemainingLoot = gold == null || elixir == null ? long.MaxValue : enemyLoot.CombinedGoldElixir;
@@ -1096,6 +1108,7 @@ public sealed class AutoFarmEngine
 
         var timedOut = (now - _combatStartedAt).TotalSeconds >= _config.Combat.MaxBattleDurationSeconds;
         var reading = ReadEnemyLoot(frame);
+        _missingFinalCounters = reading == null;
         if (reading == null && !timedOut)
         {
             if (_tactical != null) await _tactical.ObserveAsync(frame,ct,observeOnly:true);
@@ -1198,7 +1211,7 @@ public sealed class AutoFarmEngine
                 : $"Saved diagnostic capture '{snapshotPath}' and sent Escape.");
     }
 
-    private async Task<bool> CollectResourceBubbleAsync(Mat frame, CancellationToken ct)
+    private async Task<bool> CollectResourceBubbleAsync(Mat frame, IReadOnlyList<Detection> objects, CancellationToken ct)
     {
         string[] bubbleTemplates =
         [
@@ -1208,7 +1221,6 @@ public sealed class AutoFarmEngine
         ];
 
         if (_collectedThisVisit.Count >= bubbleTemplates.Length) return false;
-        IReadOnlyList<Detection>? objects = null;
         foreach (var bubbleTemplate in bubbleTemplates)
         {
             // One tap collects the whole resource type. Other locations immediately become stale.
@@ -1217,7 +1229,7 @@ public sealed class AutoFarmEngine
                 searchRoi: new Rect2D(210,105,880,545));
             if (matches.Count == 0) continue;
             var bubble = matches.Count > 1
-                ? HomeVision.Choose(matches, objects ??= _home?.Inspect(frame) ?? [], "collector")
+                ? HomeVision.Choose(matches, objects, "collector")
                 : matches[0];
             if (!bubble.Found) continue;
             _collectedThisVisit.Add(bubbleTemplate);
@@ -1265,6 +1277,7 @@ public sealed class AutoFarmEngine
         var elixir = _digitReader.Inspect(elixirMat).Value;
         var dark = _digitReader.Inspect(darkMat).Value;
         var builders = _digitReader.ReadBuilderCounter(builderMat);
+        _darkFull = StorageBars.DarkFull(darkMat, dark);
         _goldFull = StorageBars.Full(goldMat, true, gold);
         _elixirFull = StorageBars.Full(elixirMat, false, elixir);
         var rois = _config.Rois;
@@ -1333,8 +1346,9 @@ public sealed class AutoFarmEngine
                     File.AppendAllText(Path.Combine(_analytics, "raids.jsonl"), System.Text.Json.JsonSerializer.Serialize(new
                     {
                         session = Stats.StartedAt, raid = Stats.RaidsCompleted + 1, strategy = _flank ?? _config.Combat.Strategy.ToString(),
-                        loot, partial = _partialRaid, seconds = elapsed.TotalSeconds,
-                        combinedPerHour = Math.Round(loot.CombinedGoldElixir / Math.Max(1.0/3600, elapsed.TotalHours))
+                        loot, partial = _partialRaid || _missingFinalCounters, seconds = elapsed.TotalSeconds,
+                        combinedPerHour = _partialRaid || _missingFinalCounters || elapsed <= TimeSpan.Zero
+                            ? (double?)null : Math.Round(loot.CombinedGoldElixir / elapsed.TotalHours)
                     }) + Environment.NewLine);
                 }
                 catch (Exception ex) { ClaraLog.Error("Combat", "AnalyticsUnavailable", ex); }
