@@ -5,16 +5,19 @@ using OpenCvSharp;
 
 namespace Clara.Core.Intelligence;
 
-public sealed class ReviewQueue(string logs)
+public sealed class ReviewQueue(string logs, Func<long>? clock = null)
 {
-    private readonly Dictionary<string, long> _last = [];
+    private readonly Dictionary<string, (long Time, int Count)> _last = [];
     private int _count;
 
     public void Save(string reason, Mat frame, Rect2D? region = null, Mat? after = null)
     {
-        long now = Environment.TickCount64;
-        if (_count >= 120 || (_last.TryGetValue(reason, out var last) && now - last < 10000)) return;
-        _last[reason] = now;
+        long now = clock?.Invoke() ?? Environment.TickCount64;
+        var previous = _last.GetValueOrDefault(reason);
+        // Frequent cloud transitions and confirmed casts must leave room for rare payment failures.
+        int limit = reason.StartsWith("wall-", StringComparison.Ordinal) ? 120 : 100;
+        if (_count >= limit || previous.Count >= 8 || (previous.Count > 0 && now - previous.Time < 10000)) return;
+        _last[reason] = (now, previous.Count + 1);
         _count++;
         try
         {

@@ -25,6 +25,28 @@ public class AdaptiveTests
     }
 
     [Fact]
+    public void RepeatedSpellCapturesLeaveRoomForRareWallFailures()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        try
+        {
+            long tick = 0;
+            var queue = new ReviewQueue(dir.FullName, () => tick);
+            using var frame = new Mat(40, 60, MatType.CV_8UC3, Scalar.Black);
+            for (var i = 0; i < 121; i++)
+            {
+                queue.Save("spell-Freeze-confirmed", frame);
+                tick += 11000;
+            }
+            queue.Save("wall-quote", frame);
+            var records = dir.GetFiles("*.json", SearchOption.AllDirectories);
+            Assert.Equal(9, records.Length);
+            Assert.Contains(records, r => File.ReadAllText(r.FullName).Contains("wall-quote"));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
     public void FullResourceCannotJustifyAnOtherwisePoorRaid()
     {
         var filter = new LootFilterConfig { MinGold = 600000, MinElixir = 600000, MinCombinedGoldElixir = 1300000 };
