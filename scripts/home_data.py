@@ -81,15 +81,22 @@ def iou(a, b):
     return dx * dy / (w * h + width * height - dx * dy)
 
 
-def match(boxes, predictions):
+def unmatched(boxes, predictions):
     remaining = list(boxes)
+    errors = []
     for p in predictions:
         if remaining:
             best = max(remaining, key=lambda b: iou(b, p))
             if iou(best, p) >= 0.5:
                 remaining.remove(best)
-    tp = len(boxes) - len(remaining)
-    return tp, len(predictions) - tp, len(remaining)
+                continue
+        errors.append(p)
+    return errors, remaining
+
+
+def match(boxes, predictions):
+    errors, misses = unmatched(boxes, predictions)
+    return len(boxes) - len(misses), len(errors), len(misses)
 
 
 def decode(session, frame):
@@ -152,8 +159,7 @@ def evaluate(path, split, verbose):
             tp, fp, fn = match(truth, hits)
             counts[k] += [tp, fp, fn]
             if verbose and (fp or fn):
-                errors = [p for p in hits if not any(iou(b, p) >= 0.5 for b in truth)]
-                misses = [b for b in truth if not any(iou(b, p) >= 0.5 for p in hits)]
+                errors, misses = unmatched(truth, hits)
                 print(Path(r["file"]).name, LABELS[k], "FP", errors, "FN", misses)
     print(path, split)
     for k, (tp, fp, fn) in enumerate(counts):

@@ -3,6 +3,12 @@ from home_data import check_split, match
 
 
 class DatasetTests(unittest.TestCase):
+    def test_verbose_errors_include_duplicate_detections(self):
+        from home_data import unmatched
+        box = [1, 50, 50, 20, 20]
+        duplicate = [1, 51, 51, 20, 20]
+        self.assertEqual(unmatched([box], [box, duplicate]), ([duplicate], []))
+
     def test_similar_frames_across_splits(self):
         import numpy as np
         from pack_home import check_views

@@ -24,6 +24,21 @@ Groups represent recording runs. Visually similar controls repeat because the ga
 
 ## Local workflow
 
+### Benchmark for v1.12.1
+
+Training used 1,800 steps with seed 17. The wide model uses 63 × 63 patches. On validation, its collector and storage F1 scores were 0.970 and 0.882. The compact candidate scored 0.914 and 0.769. The wide model was selected before scoring the test partition. The following scores compare the previous packaged model with the selected candidate on the same 13 test frames.
+
+| Class | Previous F1 | New F1 | True positives | False positives | Missed |
+|---|---:|---:|---:|---:|---:|
+| Wall row | 0.941 | 1.000 | 8 | 0 | 0 |
+| Upgrade | 1.000 | 1.000 | 14 | 0 | 0 |
+| Collector | 0.769 | 0.952 | 40 | 2 | 2 |
+| Storage | 0.545 | 0.652 | 29 | 23 | 8 |
+
+Wall point coverage rose from 33/44 to 38/44. The action controls come from one recorded wall session with repeated UI positions. Multiple storage boxes can overlap one building at close zoom. Storage predictions are unsuitable for authorizing spending. For the next evaluation, collect independent village layouts, smaller and larger storage buildings, and different Builder list positions.
+
+### Commands
+
 Extract the private archive into an empty folder. Run these commands from its root using Python 3.12 on Windows. Training uses the CPU. Supply an existing home ONNX as the baseline when comparing models.
 
 ```powershell

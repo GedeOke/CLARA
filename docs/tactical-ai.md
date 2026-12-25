@@ -16,7 +16,7 @@ The home model is a custom single-scale YOLO-style network with a stride of eigh
 
 The training set is small and specific to one village layout, zoom range and English game interface. Confidence scores are not measured accuracy. Similar screens from this account provide regression checks, not an independent benchmark. Do not use these detections alone to authorize payment.
 
-To retrain, replace the private frame paths and center-based annotations in `scripts/train-home.py` with your own 1280 × 720 samples. Include negative frames. Install the pinned training dependencies listed in the script in a virtual environment and run `python scripts/train-home.py` from the repository root. This replaces `assets/home.onnx`. Test the new weights on separate captures before using them live.
+Follow the [home dataset workflow](../datasets/home/README.md) to prepare private captures, validate the splits and train a candidate. The bundled detector uses the wide variant. By default training writes a candidate under `logs` and leaves the packaged weights intact.
 
 ## Prepare a local model once
 
