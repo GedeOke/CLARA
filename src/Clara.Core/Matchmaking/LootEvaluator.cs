@@ -18,8 +18,16 @@ public readonly record struct MatchDecision(MatchDecisionKind Kind, string Reaso
 
 public static class LootEvaluator
 {
-    public static MatchDecision Evaluate(EnemyLoot loot, int nextCount, LootFilterConfig filter)
+    public static MatchDecision Evaluate(EnemyLoot loot, int nextCount, LootFilterConfig filter,
+        bool goldFull = false, bool elixirFull = false)
     {
+        // Keep explicit AND filters intact. When only one bar is full, require useful loot.
+        if (filter.Mode == LootFilterMode.Any && goldFull != elixirFull &&
+            nextCount < filter.MaxNextCount &&
+            (goldFull ? loot.Elixir < filter.MinElixir : loot.Gold < filter.MinGold) &&
+            (filter.MinDarkElixir <= 0 || loot.DarkElixir < filter.MinDarkElixir))
+            return new MatchDecision(MatchDecisionKind.NextBase,
+                goldFull ? "Gold capped. Seeking elixir." : "Elixir capped. Seeking gold.");
         var meetsCriteria = filter.Mode switch
         {
             LootFilterMode.GoldAndElixir =>

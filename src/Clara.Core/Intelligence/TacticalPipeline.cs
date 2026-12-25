@@ -94,7 +94,7 @@ public sealed class TacticalPipeline(long maxGapMs = 3000)
     }
 
     public TacticalState Observe(IReadOnlyList<Detection> detections, long milliseconds,
-        Func<string, Point, bool>? canTarget = null)
+        Func<string, Point, bool>? canTarget = null, Point[]? troops = null)
     {
         if (_last is long last && (milliseconds <= last || milliseconds - last > maxGapMs)) Reset();
         _last = milliseconds;
@@ -118,6 +118,11 @@ public sealed class TacticalPipeline(long maxGapMs = 3000)
                 if (p.X is < 240 or > 1040 || p.Y is < 130 or > 510) return;
                 if (canTarget != null && !canTarget(name, p)) return;
                 double utility = quality * affinity;
+                if (troops is { Length: > 0 })
+                {
+                    double distance = troops.Min(h => p.DistanceTo(h));
+                    utility += (name == "Freeze" ? .18 : .08) * Math.Max(0, 1 - distance / 180);
+                }
                 if (utility >= .45)
                     options.Add(new Recommendation(name, p.X, p.Y, Math.Round(utility, 3),
                         $"{t.Item.Label} #{t.Id}, confidence {t.Item.Confidence:F2}, consecutive {t.StrongHits}", t.Id));

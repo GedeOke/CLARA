@@ -10,6 +10,9 @@ public static class StorageBars
         g > 0 && e > 0 && g % 50_000 == 0 && e % 50_000 == 0 &&
         Filled(gold, true) && Filled(elixir, false);
 
+    public static bool Full(Mat bar, bool gold, long? amount) =>
+        amount > 0 && amount % 50_000 == 0 && Filled(bar, gold);
+
     private static bool Filled(Mat bar, bool gold)
     {
         if (bar.Width < 40 || bar.Height < 24 || bar.Type() != MatType.CV_8UC3) return false;

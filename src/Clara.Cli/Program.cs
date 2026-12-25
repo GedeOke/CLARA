@@ -654,10 +654,11 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 throw new ArgumentException("--ai-model expects a combat model. The home model loads automatically.");
             if (combatModelPath == null && !string.IsNullOrWhiteSpace(config.Combat.AiModelPath))
                 ClaraLog.Warn("RunCommand", "CombatModelNotFound", ("configured", config.Combat.AiModelPath));
-            var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,castSpells);
+            var reviews = settings.RecordFrames ? new ReviewQueue(config.LogsDirectory) : null;
+            var tactical = model == null ? null : new TacticalCombat(model,detector,digitReader,driver,castSpells) { Reviews = reviews };
             using var home = HomeVision.Load(Path.Combine(config.TemplatesDirectory, "..", "home.onnx"));
             var engine = new AutoFarmEngine(config, driver, detector, digitReader, humanizer, scheduler,
-                tactical: tactical, maxRaids: settings.MaxRaids, home: home);
+                tactical: tactical, maxRaids: settings.MaxRaids, home: home, reviews: reviews, analytics: config.LogsDirectory);
 
             ClaraLog.Info(
                 "RunCommand",
