@@ -14,6 +14,8 @@ MANIFEST = Path("datasets/home/annotations.jsonl")
 def check_split(records):
     seen, groups = set(), {}
     for r in records:
+        if r.get("status") != "approved":
+            raise ValueError("Unapproved annotation")
         if r["split"] not in {"train", "val", "test"}:
             raise ValueError("Unknown split: " + r["split"])
         if (
@@ -123,6 +125,23 @@ def decode(session, frame):
     return kept
 
 
+def improves(baseline, candidate):
+    """Compare the same validation groups. Sparse wall labels measure coverage only."""
+    def scores(rows):
+        for k, (tp, fp, fn) in enumerate(rows):
+            if k == 4:
+                yield tp / max(1, tp + fn)
+            elif tp + fn == 0:
+                yield -fp
+            else:
+                yield 2 * tp / (2 * tp + fp + fn)
+
+    old, new = list(scores(baseline)), list(scores(candidate))
+    return all(b >= a for a, b in zip(old, new)) and any(
+        b > a for a, b in zip(old[3:], new[3:])
+    )
+
+
 def evaluate(path, split, verbose):
     import onnxruntime as ort
 
@@ -188,6 +207,10 @@ if __name__ == "__main__":
     p.add_argument("models", nargs="+")
     p.add_argument("--split", choices=["val", "test"], default="val")
     p.add_argument("--verbose", action="store_true")
+    p.add_argument("--gate", action="store_true", help="Compare baseline and candidate on validation")
     args = p.parse_args()
-    for model in args.models:
-        evaluate(model, args.split, args.verbose)
+    if args.gate and (args.split != "val" or len(args.models) != 2):
+        p.error("--gate requires a baseline and candidate on validation")
+    results = [evaluate(model, args.split, args.verbose) for model in args.models]
+    if args.gate and not improves(*results):
+        raise SystemExit("Keep baseline. No improvement or a class regressed.")
