@@ -58,6 +58,7 @@ try {
     Copy-Item (Join-Path $repoRoot "scripts/home_data.py") (Join-Path $releaseDir "scripts/home_data.py")
     Copy-Item (Join-Path $repoRoot "scripts/pack_home.py") (Join-Path $releaseDir "scripts/pack_home.py")
     Copy-Item (Join-Path $repoRoot "scripts/test_home_data.py") (Join-Path $releaseDir "scripts/test_home_data.py")
+    Copy-Item (Join-Path $repoRoot "scripts/raid_report.py") (Join-Path $releaseDir "scripts/raid_report.py")
     New-Item -ItemType Directory -Force (Join-Path $releaseDir "datasets/home") | Out-Null
     foreach ($name in "README.md", "annotations.jsonl") {
         Copy-Item (Join-Path $repoRoot "datasets/home/$name") (Join-Path $releaseDir "datasets/home/$name")

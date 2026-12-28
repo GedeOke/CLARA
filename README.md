@@ -192,8 +192,10 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 Open Clash of Clans in windowed mode and leave it unminimized. You can cover the window with other apps. Select **8. Background Farming** or run a bounded session from the release folder.
 
 ```powershell
-.\clara.exe run --background --max-raids 2 --cast-spells
+.\clara.exe run --background --max-raids 2
 ```
+
+For spell casting, [prepare a combat model](docs/tactical-ai.md) and add `--ai-model assets/village.onnx --cast-spells`.
 
 The driver uses passive PrintWindow capture and posts messages directly to the Google Play Games CROSVM_1 surface. It never restores a minimized window, requests foreground focus, moves the desktop cursor or sends global input in this mode. The global F10 stop shortcut remains active. Direct background runs skip the startup update prompt.
 
