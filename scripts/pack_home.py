@@ -7,7 +7,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import numpy as np
-from PIL import Image
+import cv2
 
 from home_data import dataset, LABELS, MANIFEST
 
@@ -30,7 +30,7 @@ def main():
         groups = set()
         n = 0
         for r, frame in dataset(split):
-            view = Image.fromarray(frame).crop((130, 90, 1150, 620)).resize((128, 72))
+            view = cv2.resize(frame[90:620, 130:1150], (128, 72), interpolation=cv2.INTER_AREA)
             views.append((r, np.asarray(view, dtype=np.float32)))
             groups.add(r["group"])
             n += 1
@@ -48,6 +48,7 @@ def main():
         for src in [
             MANIFEST,
             "datasets/home/README.md",
+            "datasets/home/requirements.txt",
             "scripts/train-home.py",
             "scripts/home_data.py",
             "scripts/pack_home.py",

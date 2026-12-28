@@ -470,7 +470,7 @@ internal static class ClaraBanner
 
 public sealed class VersionCommand : Command
 {
-    public override int Execute(CommandContext context)
+    public override int Execute(CommandContext context, CancellationToken cancellationToken)
     {
         ClaraLog.Info("CliCommand", "Version");
         ClaraBanner.Render(AnsiConsole.Console);
@@ -501,7 +501,7 @@ public sealed class UpdateSettings : BaseConfigSettings
 
 public sealed class UpdateCommand : AsyncCommand<UpdateSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, UpdateSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, UpdateSettings settings, CancellationToken cancellationToken)
     {
         ClaraLog.Info("CliCommand", "Update", ("checkOnly", settings.CheckOnly), ("autoYes", settings.AutoYes));
         ClaraBanner.Render(AnsiConsole.Console);
@@ -551,7 +551,7 @@ public sealed class RunSettings : BaseConfigSettings
 
 public sealed class RunCommand : AsyncCommand<RunSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, RunSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, RunSettings settings, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxRaids);
         ArgumentOutOfRangeException.ThrowIfNegative(settings.MaxSteps);
@@ -631,7 +631,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         var driver = new Win32GpgDriver(config, humanizer) { FrameRecorder = record, Background = settings.Background };
         var window = driver.FindWindowOrThrow();
 
-        using var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         ConsoleCancelEventHandler cancelHandler = (_, e) =>
         {
             e.Cancel = true;
@@ -791,6 +791,10 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
 
 public sealed class CaptureSettings : BaseConfigSettings
 {
+    [CommandOption("--background")]
+    [Description("Capture without restoring the game or changing window focus.")]
+    public bool Background { get; init; }
+
     [CommandOption("-o|--out <PATH>")]
     [Description("Output PNG path for the normalized 1280x720 screenshot.")]
     [DefaultValue("logs/capture.png")]
@@ -799,13 +803,13 @@ public sealed class CaptureSettings : BaseConfigSettings
 
 public sealed class CaptureCommand : Command<CaptureSettings>
 {
-    public override int Execute(CommandContext context, CaptureSettings settings)
+    public override int Execute(CommandContext context, CaptureSettings settings, CancellationToken cancellationToken)
     {
         var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
         var outputPath = ClaraPathResolver.ResolveFromExeDirectory(settings.OutputPath, ClaraRuntime.ExeDirectory);
         ClaraLog.Info("CliCommand", "CaptureStart", ("outputPath", outputPath));
 
-        var driver = new Win32GpgDriver(config);
+        var driver = new Win32GpgDriver(config) { Background = settings.Background };
         var window = driver.FindWindowOrThrow();
 
         using var frame = driver.CaptureFrame();
@@ -838,7 +842,7 @@ public sealed class CaptureCommand : Command<CaptureSettings>
 
 public sealed class CalibrateCheckCommand : Command<BaseConfigSettings>
 {
-    public override int Execute(CommandContext context, BaseConfigSettings settings)
+    public override int Execute(CommandContext context, BaseConfigSettings settings, CancellationToken cancellationToken)
     {
         var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
         Directory.CreateDirectory(config.TemplatesDirectory);
@@ -926,7 +930,7 @@ public sealed class CalibrateCropSettings : BaseConfigSettings
 
 public sealed class CalibrateCropCommand : Command<CalibrateCropSettings>
 {
-    public override int Execute(CommandContext context, CalibrateCropSettings settings)
+    public override int Execute(CommandContext context, CalibrateCropSettings settings, CancellationToken cancellationToken)
     {
         var imagePath = ClaraRuntime.ResolvePath(settings.ImagePath);
         if (!File.Exists(imagePath))
@@ -984,7 +988,7 @@ public sealed class CalibrateWizardCommand : Command<BaseConfigSettings>
         string ScreenPrompt,
         Rect2D CanonicalCrop);
 
-    public override int Execute(CommandContext context, BaseConfigSettings settings)
+    public override int Execute(CommandContext context, BaseConfigSettings settings, CancellationToken cancellationToken)
     {
         var config = ClaraRuntime.LoadAnchoredConfig(settings.ConfigPath);
         Directory.CreateDirectory(config.TemplatesDirectory);
@@ -1056,7 +1060,7 @@ public sealed class TestOcrSettings : BaseConfigSettings
 
 public sealed class TestOcrCommand : Command<TestOcrSettings>
 {
-    public override int Execute(CommandContext context, TestOcrSettings settings)
+    public override int Execute(CommandContext context, TestOcrSettings settings, CancellationToken cancellationToken)
     {
         var imagePath = ClaraRuntime.ResolvePath(settings.ImagePath);
         if (!File.Exists(imagePath))
@@ -1176,7 +1180,7 @@ public sealed class SimulateSettings : BaseConfigSettings
 
 public sealed class SimulateCommand : AsyncCommand<SimulateSettings>
 {
-    public override async Task<int> ExecuteAsync(CommandContext context, SimulateSettings settings)
+    public override async Task<int> ExecuteAsync(CommandContext context, SimulateSettings settings, CancellationToken cancellationToken)
     {
         ClaraLog.Info("CliCommand", "SimulateStart", ("steps", settings.Steps));
         ClaraBanner.Render(AnsiConsole.Console);

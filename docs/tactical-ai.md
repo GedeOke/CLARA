@@ -24,7 +24,7 @@ The optional converter targets [keremberke's YOLOv5n Clash of Clans checkpoint](
 
 ```powershell
 python -m venv .nuget/model-tools
-.nuget/model-tools/Scripts/python.exe -m pip install numpy==1.26.4 onnx==1.17.0
+.nuget/model-tools/Scripts/python.exe -m pip install numpy==2.5.5 onnx==1.24.0
 New-Item -ItemType Directory -Force models
 Invoke-WebRequest 'https://huggingface.co/keremberke/yolov5n-clash-of-clans/resolve/097e435165535d483e8c3db6b063310c6bedb124/best.pt' -OutFile .nuget/model-tools/best.pt
 .nuget/model-tools/Scripts/python.exe scripts/export-village.py .nuget/model-tools/best.pt models/village.onnx
