@@ -17,6 +17,18 @@ public sealed class TacticalCombat(Func<Mat, IReadOnlyList<Detection>> detect, S
     private readonly List<(string Spell, Point Location)> _castHistory = [];
     private readonly Dictionary<string, Point> _pendingTargets = [];
     private bool _disabled;
+    public ReviewQueue? Reviews { get; init; }
+
+    public IReadOnlyList<Detection> Scout(Mat frame)
+    {
+        if (_disabled) return [];
+        try { return detect(frame); }
+        catch (Exception ex)
+        {
+            ClaraLog.Error("TacticalCombat", "ScoutFailed", ex);
+            return [];
+        }
+    }
 
     public static bool CanTargetLocation(IReadOnlyList<(string Spell, Point Location)> history, string spell, Point point)
     {
@@ -56,7 +68,7 @@ public sealed class TacticalCombat(Func<Mat, IReadOnlyList<Detection>> detect, S
         try
         {
             state = _observer.Analyze(frame, GameScreen.ActiveCombat, Environment.TickCount64,
-                (spell, point) => CanTargetLocation(_castHistory, spell, point));
+                (spell, point) => CanTargetLocation(_castHistory, spell, point), AttackPlanner.HealthBars(frame));
             cards = SpellBar.Read(frame, screens, digits).ToArray();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -88,8 +100,10 @@ public sealed class TacticalCombat(Func<Mat, IReadOnlyList<Detection>> detect, S
             var card = cards.First(c => c.Name == plan.Spell);
             if (!_caster.Available(card) || plan.X is < 240 or > 1040 || plan.Y is < 130 or > 510) continue;
             bool selecting = true;
+            using var evidence = new Mat();
             SpellCard? Read(Mat capture)
             {
+                if (Reviews != null) capture.CopyTo(evidence);
                 if (screens.Detect(capture).Screen != GameScreen.ActiveCombat) return null;
                 if (selecting)
                 {
@@ -113,6 +127,9 @@ public sealed class TacticalCombat(Func<Mat, IReadOnlyList<Detection>> detect, S
                 ClaraLog.Error("TacticalCombat","AnalysisDisabled",ex);
                 return;
             }
+            if (!evidence.Empty())
+                Reviews?.Save($"spell-{card.Name}-{(verified ? "confirmed" : "unverified")}", frame,
+                    new Clara.Core.Primitives.Rect2D(card.X - 45, 610, 90, 110), evidence);
             if (verified)
             {
                 _pendingTargets.Remove(card.Name);

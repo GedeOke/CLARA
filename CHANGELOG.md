@@ -4,6 +4,26 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.1] - 2026-12-28
+
+### Fixed
+- [Hotfix] distinguish 8 from 6 in background scout Gold counters
+
+## [1.14.0] - 2026-12-28
+
+### Added
+- [Add] support background farming on Google Play Games PC and recognize event chest rewards
+
+## [1.13.0] - 2026-12-25
+
+### Added
+- [Add] add adaptive village scouting, spell targeting, private review captures and raid analytics
+
+## [1.12.1] - 2026-12-25
+
+### Changed
+- [Update] refresh home detector and verify predictions against grouped village captures
+
 ## [1.12.0] - 2026-12-21
 
 ### Added

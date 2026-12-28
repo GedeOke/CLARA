@@ -187,6 +187,20 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 
    Press **`F10`** at any moment to stop CLARA and release mouse control immediately.
 
+## Background farming on Google Play Games PC
+
+Open Clash of Clans in windowed mode and leave it unminimized. You can cover the window with other apps. Select **8. Background Farming** or run a bounded session from the release folder.
+
+```powershell
+.\clara.exe run --background --max-raids 2
+```
+
+For spell casting, [prepare a combat model](docs/tactical-ai.md) and add `--ai-model assets/village.onnx --cast-spells`.
+
+The driver uses passive PrintWindow capture and posts messages directly to the Google Play Games CROSVM_1 surface. It never restores a minimized window, requests foreground focus, moves the desktop cursor or sends global input in this mode. The global F10 stop shortcut remains active. Direct background runs skip the startup update prompt.
+
+A missing or replaced game window, black capture, rejected message or repeated unconfirmed menu action stops the run. Check that the game is open and responsive before restarting. Keep the desktop unlocked and avoid manually interacting with the game during a run. A successful message post alone cannot confirm a game action. CLARA checks the next screen, troop counts, spell counts and upgrade balances where available. Other Google Play Games builds may handle messages differently.
+
 ## CLI Commands
 
 | Command | Purpose |
@@ -194,6 +208,7 @@ Monitor DPI scaling and window borders vary slightly across Windows setups, so C
 | `clara` (no arguments / double-click) | Open the interactive terminal launcher menu with error-pause protection so the console window stays open. |
 | `clara version` (or `--version`) | Render the TrueColor CLARA emblem, acronym expansion, and active SemVer build in the terminal. |
 | `clara update [--check-only] [-y]` | Check GitHub Releases for a newer version, prompt for confirmation, and install in place inside CLARA's directory while preserving user config and calibrated templates. |
+| `clara run --background [--max-raids <n>]` | Farm through the Google Play Games window while other applications stay active. |
 | `clara run [-c <path>] [--max-steps <n>]` | Check for updates, attach to Google Play Games PC, arm the `F10` kill-switch, and run the live telemetry farming loop. |
 | `clara capture [-o <path>]` | Capture the Clash of Clans client area normalized to `1280x720`. |
 | `clara calibrate check` | Display calibration status for all required and optional template PNGs. |

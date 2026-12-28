@@ -14,6 +14,8 @@ MANIFEST = Path("datasets/home/annotations.jsonl")
 def check_split(records):
     seen, groups = set(), {}
     for r in records:
+        if r.get("status") != "approved":
+            raise ValueError("Unapproved annotation")
         if r["split"] not in {"train", "val", "test"}:
             raise ValueError("Unknown split: " + r["split"])
         if (
@@ -81,15 +83,22 @@ def iou(a, b):
     return dx * dy / (w * h + width * height - dx * dy)
 
 
-def match(boxes, predictions):
+def unmatched(boxes, predictions):
     remaining = list(boxes)
+    errors = []
     for p in predictions:
         if remaining:
             best = max(remaining, key=lambda b: iou(b, p))
             if iou(best, p) >= 0.5:
                 remaining.remove(best)
-    tp = len(boxes) - len(remaining)
-    return tp, len(predictions) - tp, len(remaining)
+                continue
+        errors.append(p)
+    return errors, remaining
+
+
+def match(boxes, predictions):
+    errors, misses = unmatched(boxes, predictions)
+    return len(boxes) - len(misses), len(errors), len(misses)
 
 
 def decode(session, frame):
@@ -114,6 +123,23 @@ def decode(session, frame):
         ):
             kept.append(p)
     return kept
+
+
+def improves(baseline, candidate):
+    """Compare the same validation groups. Sparse wall labels measure coverage only."""
+    def scores(rows):
+        for k, (tp, fp, fn) in enumerate(rows):
+            if k == 4:
+                yield tp / max(1, tp + fn)
+            elif tp + fn == 0:
+                yield -fp
+            else:
+                yield 2 * tp / (2 * tp + fp + fn)
+
+    old, new = list(scores(baseline)), list(scores(candidate))
+    return all(b >= a for a, b in zip(old, new)) and any(
+        b > a for a, b in zip(old[3:], new[3:])
+    )
 
 
 def evaluate(path, split, verbose):
@@ -152,8 +178,7 @@ def evaluate(path, split, verbose):
             tp, fp, fn = match(truth, hits)
             counts[k] += [tp, fp, fn]
             if verbose and (fp or fn):
-                errors = [p for p in hits if not any(iou(b, p) >= 0.5 for b in truth)]
-                misses = [b for b in truth if not any(iou(b, p) >= 0.5 for p in hits)]
+                errors, misses = unmatched(truth, hits)
                 print(Path(r["file"]).name, LABELS[k], "FP", errors, "FN", misses)
     print(path, split)
     for k, (tp, fp, fn) in enumerate(counts):
@@ -182,6 +207,10 @@ if __name__ == "__main__":
     p.add_argument("models", nargs="+")
     p.add_argument("--split", choices=["val", "test"], default="val")
     p.add_argument("--verbose", action="store_true")
+    p.add_argument("--gate", action="store_true", help="Compare baseline and candidate on validation")
     args = p.parse_args()
-    for model in args.models:
-        evaluate(model, args.split, args.verbose)
+    if args.gate and (args.split != "val" or len(args.models) != 2):
+        p.error("--gate requires a baseline and candidate on validation")
+    results = [evaluate(model, args.split, args.verbose) for model in args.models]
+    if args.gate and not improves(*results):
+        raise SystemExit("Keep baseline. No improvement or a class regressed.")

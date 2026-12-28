@@ -4,7 +4,7 @@ CLARA runs inference locally with two CPU threads using ONNX Runtime. The CLI ha
 
 ## Home village
 
-`run` loads `assets/home.onnx` beside the templates directory. It ranks OpenCV matches for collection bubbles, wall rows and upgrade buttons. If the model is absent or fails, CLARA uses template scores. Wall spans and storage buildings appear in diagnostics. Neither determines capacity. CLARA still checks the two resource bars, builder count, price, currency, reserves, confirmation and the resulting balances.
+`run` loads `assets/home.onnx` beside the templates directory. It ranks OpenCV matches for collection bubbles, wall rows and upgrade buttons. If the model is absent or fails, CLARA uses template scores. During a run, CLARA compares confident wall and storage positions between home frames. A shift in most anchors triggers a layout review. A pan or zoom can also trigger this signal. No saved coordinate can authorize a tap. Neither determines capacity. CLARA still checks the two resource bars, builder count, price, currency, reserves, confirmation and the resulting balances.
 
 Inspect a normalized screenshot without sending game input.
 
@@ -16,7 +16,7 @@ The home model is a custom single-scale YOLO-style network with a stride of eigh
 
 The training set is small and specific to one village layout, zoom range and English game interface. Confidence scores are not measured accuracy. Similar screens from this account provide regression checks, not an independent benchmark. Do not use these detections alone to authorize payment.
 
-To retrain, replace the private frame paths and center-based annotations in `scripts/train-home.py` with your own 1280 × 720 samples. Include negative frames. Install the pinned training dependencies listed in the script in a virtual environment and run `python scripts/train-home.py` from the repository root. This replaces `assets/home.onnx`. Test the new weights on separate captures before using them live.
+Follow the [home dataset workflow](../datasets/home/README.md) to prepare private captures, validate the splits and train a candidate. The bundled detector uses the wide variant. By default training writes a candidate under `logs` and leaves the packaged weights intact.
 
 ## Prepare a local model once
 
@@ -44,6 +44,16 @@ Run these commands from the extracted release. The first command expects a folde
 Use one camera and one session per folder. Use 1280 × 720 captures. Files named rawNN.png take priority over other images in the same folder. Numeric filenames sort naturally. One PNG works for detection. Stable recommendations require at least two observations. The default interval is 250 ms. Set `--interval` to the recording cadence in milliseconds. Replay uses a synthetic clock. Live capture runs at the slower of the requested interval and actual processing time.
 
 The printed output directory contains frames.jsonl with track IDs, confidence, boxes, spell inventory, clusters, recommended targets and latency. Rendering adds object overlays and four PNG maps per frame. Green boxes have repeat evidence. Warmer pixels show greater density, movement in pixels per observation, confidence or absolute density change. Movement includes detector jitter. These files can show account information. Keep them private.
+
+## Adaptive village decisions
+
+With the default Any filter, CLARA deprioritizes a full resource. A filled Dark bar removes the Dark-only shortcut while either primary resource has space. When one primary bar is full the other must meet its own minimum unless usable Dark meets its threshold. The original predicates still apply. At the skip limit CLARA falls back to the configured filter. Explicit GoldAndElixir mode stays unchanged.
+
+CollectorRing scores the legal perimeter by distance from detected defenses and high-confidence storage candidates. Up to half the first batch goes to the preferred quadrant. Enemy storage locations are an estimate from the home network. The model cannot read the amount inside a building. FourSideSpam and the original fallback remain available. Short green bars on the battlefield bias the ranking of already eligible spell targets, most strongly for Freeze. They cannot establish troop identity or authorize a spell by themselves.
+
+Each completed raid appends an estimate to `raids.jsonl` in the configured log directory. Run `python scripts/raid_report.py logs/raids.jsonl` for totals per flank and combined Gold plus Elixir per hour. The rate divides summed observed loot by elapsed time for complete observations, including matchmaking. Partial raids are counted separately. Loot deltas measure enemy counters and can exceed the amount credited to capped storage.
+
+With `--record-frames`, the private `review` directory collects at most 120 samples per run, with 20 slots reserved for wall issues. Each reason has an eight-sample limit and a ten-second cooldown. Look for an original PNG, a crop for HUD failures, paired frames for spell attempts and a pending JSON record. A failed selection can show the selection frame as the second image. Never upload these frames with a release. See [the dataset guide](../datasets/home/README.md) for approval and training.
 
 ## Farming integration
 

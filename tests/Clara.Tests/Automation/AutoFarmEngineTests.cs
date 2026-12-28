@@ -732,6 +732,53 @@ public sealed class AutoFarmEngineTests : IDisposable
     }
 
     [Fact]
+    public void ClaimRewardRequiresBattleSummaryEvidence()
+    {
+        var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/templates"));
+        using var detector = new ScreenDetector(dir);
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        void Place(string name, int x, int y)
+        {
+            using var crop = Cv2.ImRead(Path.Combine(dir,$"event_{name}.png"));
+            using var area = new Mat(frame,new Rect(x,y,crop.Width,crop.Height));
+            crop.CopyTo(area);
+        }
+        Place("claim",619,609);
+        Assert.NotEqual(GameScreen.BattleEndSummary,detector.Detect(frame).Screen);
+        Place("spent",620,480);
+        Assert.Equal(GameScreen.BattleEndSummary,detector.Detect(frame).Screen);
+    }
+
+    [Fact]
+    public void HammerChestNeedsIndependentRoomAndActionEvidence()
+    {
+        var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/templates"));
+        using var detector = new ScreenDetector(dir);
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        void Place(string name, int x, int y)
+        {
+            using var crop = Cv2.ImRead(Path.Combine(dir,$"hammer_{name}.png"));
+            using var area = new Mat(frame,new Rect(x,y,crop.Width,crop.Height));
+            crop.CopyTo(area);
+        }
+        Place("pillar",945,152);
+        Place("pedestal",470,570);
+        Assert.False(detector.HammerReady(frame));
+        Place("hit",577,593);
+        Assert.True(detector.HammerReady(frame));
+        Assert.Equal(GameScreen.RewardChest,detector.Detect(frame).Screen);
+        Cv2.Rectangle(frame,new Rect(940,150,60,120),Scalar.Black,-1);
+        Assert.False(detector.HammerReady(frame));
+        frame.SetTo(Scalar.Black);
+        Place("continue",615,619);
+        Assert.NotEqual(GameScreen.ChestResult,detector.Detect(frame).Screen);
+        Place("result",1087,55);
+        var result = detector.Detect(frame);
+        Assert.Equal(GameScreen.ChestResult,result.Screen);
+        Assert.Equal(new Point2D(687,643),result.MatchedBounds.Center);
+    }
+
+    [Fact]
     public void SiegeTransitionIsOneUnitOnlyInTheMatchingSlot()
     {
         var cfg = CreateTestConfig();
@@ -756,6 +803,21 @@ public sealed class AutoFarmEngineTests : IDisposable
         var points = DeploymentVision.OutsideBoundary(frame);
         Assert.NotEmpty(points);
         Assert.All(points, p => Assert.True(p.X < 330 || p.X > 1050));
+    }
+
+    [Fact]
+    public void OccludedPerimeterKeepsDropsOutsideInnerBuildingLines()
+    {
+        using var frame = DeploymentFrame("ten", false);
+        Point[] inner = [new(680, 130), new(960, 340), new(680, 550), new(400, 340)];
+        Cv2.Polylines(frame, new[] { inner }, true, new Scalar(20, 30, 210), 1);
+        var points = DeploymentVision.OutsideBoundary(frame);
+        Assert.NotEmpty(points);
+        Assert.All(points, p => Assert.True(Math.Abs(p.X - 680) + Math.Abs(p.Y - 360) * 1.3 >= 465));
+        Assert.False(DeploymentVision.RedWarning(frame));
+        for (int x = 440; x < 920; x += 12)
+            Cv2.Rectangle(frame, new Rect(x,230,8,12), new Scalar(10,20,240), -1);
+        Assert.True(DeploymentVision.RedWarning(frame));
     }
 
     [Fact]
