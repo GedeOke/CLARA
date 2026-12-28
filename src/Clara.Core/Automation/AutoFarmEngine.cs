@@ -492,14 +492,14 @@ public sealed class AutoFarmEngine
         var row = visibleRows.OrderBy(c => Math.Abs(c.Bounds.Y - tappedRowY))
             .ThenByDescending(c => c.Confidence).FirstOrDefault();
         if (!row.Found)
-            return StopWall("Missing wall row after selection.");
+            return await FinishWallsAsync("Wall row disappeared before payment.", ct);
 
         var (g, e) = WallBalances(selected);
         var quote = ReadWallNumber(selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
         if (g is not long gold || e is not long elixir || quote is not long price || price <= 0)
         {
             _reviews?.Save("wall-quote", selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
-            return StopWall($"Uncertain wall quote or balance G={g} E={e} price={quote}.");
+            return await FinishWallsAsync($"Uncertain wall quote or balance G={g} E={e} price={quote}.", ct);
         }
 
         var config = _config.Economy;
@@ -528,7 +528,10 @@ public sealed class AutoFarmEngine
             : buttonMatches.FirstOrDefault();
         if (!match.Found ||
             IsButtonCostUnaffordableRed(selected, new Rect2D(match.Bounds.X - 46, match.Bounds.Y + 2, 59, 13)))
-            return StopWall($"Missing or unaffordable {currency} button.");
+        {
+            _reviews?.Save("wall-payment-unavailable", selected, bar);
+            return await FinishWallsAsync($"Missing or unaffordable {currency} button. No payment sent.", ct);
+        }
 
         await TapInsideAsync(match.Bounds, ct);
         await _driver.DelayAsync(900, ct);
@@ -1011,7 +1014,8 @@ public sealed class AutoFarmEngine
             if (remaining is not > 0) continue;
 
             // The perimeter can hold fewer unique points than the whole army.
-            // Only start a fresh circuit between cards, never on a failed debit.
+            // Within a card every batch must debit exactly before reusing the perimeter.
+            bool circuitVerified = true;
             if (points.Count - used.Count < remaining.Value) used.Clear();
             await _driver.TapAsync(slot.Center, ct);
             await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
@@ -1027,7 +1031,7 @@ public sealed class AutoFarmEngine
                     await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
                 }
                 sent += count;
-                if (remaining == 1 || wave + 1 == waveLimit || used.Count == points.Count) break;
+                if (remaining == 1 || wave + 1 == waveLimit) break;
 
                 await _driver.DelayAsync(_humanizer.NextDelayMs(160, 220), ct);
                 using var feedback = _driver.CaptureFrame();
@@ -1037,7 +1041,10 @@ public sealed class AutoFarmEngine
                 var next = ReadTroopCount(frame, slot);
                 // An unchanged, increasing or impossible reading cannot authorize another batch.
                 if (next is not > 0 || next >= remaining || next < remaining - count) break;
-                if (DeploymentVision.RedWarning(feedback))
+                var warning = DeploymentVision.RedWarning(feedback);
+                circuitVerified &= DeploymentVision.CanRepeatPerimeter(remaining.Value, count, next, warning);
+                if (used.Count == points.Count && !circuitVerified) break;
+                if (warning)
                 {
                     _reviews?.Save("red-zone", feedback, new Rect2D(440,220,490,45));
                     // A partial debit does not identify the failed taps. Retire that

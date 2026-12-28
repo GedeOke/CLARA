@@ -704,6 +704,19 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Single(driver.Taps, config.Rois.ArmyBarFirstSlot.Contains);
     }
 
+    [Theory]
+    [InlineData(30, 16, 14, false, true)]
+    [InlineData(30, 16, 15, false, false)]
+    [InlineData(30, 16, 14, true, false)]
+    [InlineData(30, 16, 30, false, false)]
+    [InlineData(30, 16, 13, false, false)]
+    [InlineData(16, 16, 0, false, false)]
+    [InlineData(30, 16, null, false, false)]
+    public void ReusePerimeterOnlyAfterExactDebit(int available, int sent, int? remaining, bool warning, bool expected)
+    {
+        Assert.Equal(expected, DeploymentVision.CanRepeatPerimeter(available, sent, remaining, warning));
+    }
+
     [Fact]
     public async Task EachTroopCardGetsItsOwnCountAndOneSelection()
     {
@@ -1185,6 +1198,41 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.False(s3.StopRun);
         Assert.Equal(1, driver.EscapeCalls);
         Assert.Equal(1, engine.Stats.WatchdogRecoveries);
+    }
+
+    [Fact]
+    public async Task MissingPaymentButtonClosesDrawerAndResumesWithoutSpending()
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildHomeFrame("9500000", "9500000", "40000", "1/5"));
+        driver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 400)));
+
+        var selected = BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 400),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 612));
+        StampLabel(selected, new Rect2D(1160, 412, 98, 25), "5000");
+        StampLabel(selected, new Rect2D(745, 56, 170, 32), "9500000");
+        StampLabel(selected, new Rect2D(745, 99, 170, 32), "9500000");
+        driver.EnqueueFrame(selected);
+
+        driver.EnqueueFrame(BuildHomeFrame("9500000", "9500000", "40000", "1/5"));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        var step = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.ClosedBuilderMenu, step.Outcome);
+        Assert.False(step.StopRun);
+        Assert.Equal(3, driver.Taps.Count);
+        Assert.True(config.Rois.BuilderMenuCloseButton.Contains(driver.Taps.Last()));
+        Assert.Equal(0, engine.Stats.WallsUpgraded);
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
     }
 
     [Fact]

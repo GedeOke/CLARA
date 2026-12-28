@@ -69,6 +69,9 @@ public static class DeploymentVision
 
     // Fit the two isometric directions, then take the outer envelope. Interior scenery,
     // holes and concave pockets cannot produce a drop inside the detected perimeter.
+    public static bool CanRepeatPerimeter(int available, int sent, int? remaining, bool warning) =>
+        !warning && sent > 0 && remaining > 0 && remaining == available - sent;
+
     public static bool RedWarning(Mat frame)
     {
         if (frame.Width != 1280 || frame.Height != 720) return false;
