@@ -219,13 +219,15 @@ internal static class InteractiveLauncher
                         "4. Capture Clash of Clans Window (clara capture)",
                         "5. Check / Install Updates (clara update)",
                         "6. Run Offline State-Machine Simulation (clara simulate)",
-                        "7. Exit"));
+                        "7. Exit",
+                        "8. Background Farming (clara run --background)"));
 
             ClaraLog.Info("Launcher", "MenuSelection", ("choice", choice));
 
             string[] mappedArgs = choice[0] switch
             {
                 '1' => ["run", "--skip-update-check"],
+                '8' => ["run", "--background", "--skip-update-check"],
                 '2' => ["calibrate", "check"],
                 '3' => ["calibrate", "wizard"],
                 '4' => ["capture"],
@@ -520,6 +522,10 @@ public sealed class RunSettings : BaseConfigSettings
     [Description("Stop at home after this many raids. Zero means unlimited.")]
     public int MaxRaids { get; init; }
 
+    [CommandOption("--background")]
+    [Description("Use passive capture and window messages only. Keep Clash open and unminimized.")]
+    public bool Background { get; init; }
+
     [CommandOption("--record-frames")]
     [Description("Save PNGs of game captures under logs for replay. Requires --max-steps.")]
     public bool RecordFrames { get; init; }
@@ -559,7 +565,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
         if (settings.CastSpells && combatModelPath == null)
             throw new ArgumentException("--cast-spells requires --ai-model or an available combat ONNX model.");
 
-        if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck)
+        if (config.AutoUpdate.Enabled && !settings.SkipUpdateCheck && !settings.Background)
         {
             var forwardArgs = new List<string> { "run", "--config", settings.ConfigPath };
             if (settings.MaxRaids > 0) forwardArgs.AddRange(["--max-raids", settings.MaxRaids.ToString()]);
@@ -622,7 +628,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 ClaraLog.Debug("RunCommand","FrameRecorded",("image",file));
             };
         }
-        var driver = new Win32GpgDriver(config, humanizer) { FrameRecorder = record };
+        var driver = new Win32GpgDriver(config, humanizer) { FrameRecorder = record, Background = settings.Background };
         var window = driver.FindWindowOrThrow();
 
         using var cts = new CancellationTokenSource();
@@ -679,6 +685,8 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                 tactical == null ? "off" : (castSpells ? "on (auto-spells)" : "observe-only"));
 
             var step = 0;
+            var progress = settings.Background ? new BackgroundProgress() : null;
+            if (settings.Background) AnsiConsole.MarkupLine("[green]Background mode active. Foreground input disabled.[/]");
             EngineStepReport lastReport = new(EngineStepOutcome.UnknownScreenWaiting, GameScreen.Unknown, "Starting...");
 
             try
@@ -688,6 +696,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                     while (!cts.IsCancellationRequested)
                     {
                         lastReport = await engine.RunStepAsync(cts.Token);
+                        progress?.Check(lastReport.Outcome);
                         step++;
                         AnsiConsole.MarkupLine(
                             "[grey]Step {0}[/] [yellow]{1}[/] -> [green]{2}[/]: {3}",
@@ -712,6 +721,7 @@ public sealed class RunCommand : AsyncCommand<RunSettings>
                             while (!cts.IsCancellationRequested)
                             {
                                 lastReport = await engine.RunStepAsync(cts.Token);
+                                progress?.Check(lastReport.Outcome);
                                 step++;
                                 liveCtx.UpdateTarget(BuildDashboardTable(engine, lastReport, step));
                                 liveCtx.Refresh();

@@ -49,7 +49,11 @@ public sealed class Win32GpgDriver : IDeviceDriver
         "Antigravity", "Code", "devenv", "rider64", "brave", "chrome", "msedge", "firefox", "opera"
     };
 
-    public GameWindowInfo FindWindowOrThrow() => FindWindowOrThrow(true);
+    public bool Background { get; init; }
+    private nint _attached;
+    private BackgroundWindow? _surface;
+
+    public GameWindowInfo FindWindowOrThrow() => FindWindowOrThrow(!Background);
 
     private GameWindowInfo FindWindowOrThrow(bool restoreWindow)
     {
@@ -68,6 +72,14 @@ public sealed class Win32GpgDriver : IDeviceDriver
             throw ex;
         }
 
+        if (Background)
+        {
+            if (!ResolveProcessName(info.Value.Handle).Equals("crosvm", StringComparison.OrdinalIgnoreCase) ||
+                (_attached != 0 && _attached != info.Value.Handle))
+                throw new InvalidOperationException("Background game window changed. Input stopped.");
+            _attached = info.Value.Handle;
+            _surface ??= new BackgroundWindow(info.Value);
+        }
         return info.Value;
     }
 
@@ -217,7 +229,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
 
     public Mat CaptureFrame()
     {
-        var frame = CaptureFrame(true);
+        var frame = CaptureFrame(!Background);
         try
         {
             FrameRecorder?.Invoke(frame);
@@ -265,7 +277,8 @@ public sealed class Win32GpgDriver : IDeviceDriver
             }
 
             oldObj = Win32Native.SelectObject(memDc, dib);
-            Win32Native.PrintWindow(window.Handle, memDc, Win32Native.PwRenderFullContent);
+            if (!Win32Native.PrintWindow(window.Handle, memDc, Win32Native.PwRenderFullContent) && !allowForeground)
+                throw new InvalidOperationException("Passive window capture failed. No desktop fallback.");
 
             using var rawBgra = Mat.FromPixelData(height, width, MatType.CV_8UC4, bitsPtr);
             using var bgr = new Mat();
@@ -343,9 +356,21 @@ public sealed class Win32GpgDriver : IDeviceDriver
         }
     }
 
+    private Point2D BackgroundPoint(GameWindowInfo window, Point2D canonical) =>
+        _surface!.Client(CoordinateMapper.ToScreenPoint(canonical, _config.CanonicalWidth,
+            _config.CanonicalHeight, window.ClientScreenBounds));
+
     public async Task TapAsync(Point2D canonicalPoint, CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
+        if (Background)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var point = BackgroundPoint(window, canonicalPoint);
+            await new WindowInput(_surface!.Send).DragAsync(point, point, _humanizer.NextDelayMs(42, 70), cancellationToken);
+            ClaraLog.Debug("Win32GpgDriver", "BackgroundTap", ("x", point.X), ("y", point.Y));
+            return;
+        }
         ForceForegroundWindow(window.Handle);
 
         var screenPoint = CoordinateMapper.ToScreenPoint(
@@ -377,6 +402,13 @@ public sealed class Win32GpgDriver : IDeviceDriver
         CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
+        if (Background)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await new WindowInput(_surface!.Send).DragAsync(BackgroundPoint(window, fromCanonical),
+                BackgroundPoint(window, toCanonical), durationMs, cancellationToken);
+            return;
+        }
         ForceForegroundWindow(window.Handle);
 
         var start = CoordinateMapper.ToScreenPoint(
@@ -417,6 +449,17 @@ public sealed class Win32GpgDriver : IDeviceDriver
     public async Task ZoomOutAsync(CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
+        if (Background)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var input = new WindowInput(_surface!.Send);
+            for (int i = 0; i < 10; i++)
+            {
+                input.Wheel(window.ClientScreenBounds);
+                await Task.Delay(40, cancellationToken);
+            }
+            return;
+        }
         ForceForegroundWindow(window.Handle);
 
         var center = CoordinateMapper.ToScreenPoint(
@@ -440,6 +483,12 @@ public sealed class Win32GpgDriver : IDeviceDriver
     public async Task SendEscapeAsync(CancellationToken cancellationToken = default)
     {
         var window = FindWindowOrThrow();
+        if (Background)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            new WindowInput(_surface!.Send).Escape();
+            return;
+        }
         ForceForegroundWindow(window.Handle);
         await Task.Delay(30, cancellationToken);
 
@@ -491,7 +540,7 @@ public sealed class Win32GpgDriver : IDeviceDriver
         Win32Native.SendInput(1, inputs, Marshal.SizeOf<Win32Native.Input>());
     }
 
-    private static bool TryGetClientScreenBounds(nint hWnd, out Rect2D bounds)
+    internal static bool TryGetClientScreenBounds(nint hWnd, out Rect2D bounds)
     {
         bounds = default;
         if (!Win32Native.GetClientRect(hWnd, out var clientRect))
