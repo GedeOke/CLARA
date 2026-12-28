@@ -94,6 +94,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "20 000", elixir: "10 000", dark: "200"));
         fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "20 000", elixir: "10 000", dark: "200"));
 
+        fakeDriver.EnqueueFrame(BuildActiveCombatFrame("20 000", "10 000", "200"));
         var now = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero);
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
         using var digitReader = new CocDigitReader();
@@ -116,6 +117,9 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(EngineStepOutcome.MonitoringCombat, (await engine.RunStepAsync()).Outcome);
         Assert.Equal(EngineStepOutcome.SurrenderedEarlyForEfficiency, (await engine.RunStepAsync()).Outcome);
 
+        var inputs = fakeDriver.Taps.Count;
+        Assert.Equal(EngineStepOutcome.MonitoringCombat, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(inputs, fakeDriver.Taps.Count);
         Assert.Equal(1, engine.Stats.PopupsRecovered);
         Assert.Equal(1, engine.Stats.WallsUpgraded);
         Assert.Equal(1, engine.Stats.BasesSkipped);
@@ -1235,8 +1239,10 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
     }
 
-    [Fact]
-    public async Task UpgradeSelectedWallReadsPriceFromTappedRowIgnoringOutOfBoundsLowerRow()
+    [Theory]
+    [InlineData(560)]
+    [InlineData(619)] // 36px test marker ends at y=655, matching the live 50px button at y=605.
+    public async Task UpgradeSelectedWallReadsPriceFromTappedRowIgnoringOutOfBoundsLowerRow(int buttonY)
     {
         var config = CreateTestConfig();
         var driver = new ScriptedFakeDriver();
@@ -1249,7 +1255,7 @@ public sealed class AutoFarmEngineTests : IDisposable
             (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
             (ScreenTemplateNames.WallUpgradeRow, 1016, 400),
             (ScreenTemplateNames.WallUpgradeRow, 1016, 612),
-            (ScreenTemplateNames.UpgradeGoldButton, 610, 560));
+            (ScreenTemplateNames.UpgradeGoldButton, 610, buttonY));
         StampLabel(selected, new Rect2D(1160, 412, 98, 25), "5000");
         StampLabel(selected, new Rect2D(745, 56, 170, 32), "9500000");
         StampLabel(selected, new Rect2D(745, 99, 170, 32), "9500000");

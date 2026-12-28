@@ -270,6 +270,10 @@ To verify all tests, publish a self-contained single-file `win-x64` release bund
 .\scripts\publish-release.ps1 -PublishGitHub
 ```
 
+Packaging checks NuGet advisories for direct and transitive packages and checks PyPI advisories and SHA256 hashes for the Windows x64 Python 3.12 training environment. It requires network access. The ZIP checksum is written alongside the archive. Revalidate any replacement home model before updating its pinned hash. Use `-IncludeLocalCombatModel` only for private local builds.
+
+Use `clara capture --background --out logs/check.png` to inspect an unminimized game window without moving the mouse or taking focus. CLARA skips an unavailable wall offer until the next raid if the Builder menu is still visible. A mismatched confirmation or uncertain debit stops the run. A troop card can reuse perimeter points after all previous batches on that card debit exactly and no red warning appears.
+
 ## Project Layout
 
 ```text

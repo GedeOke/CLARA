@@ -520,7 +520,8 @@ public sealed class AutoFarmEngine
 
         var payGold = currency == ResourceCurrency.Gold;
         var button = payGold ? ScreenTemplateNames.UpgradeGoldButton : ScreenTemplateNames.UpgradeElixirButton;
-        var bar = new Rect2D(300, 530, 640, 118);
+        // The two-row action bar places the 50px payment template at y=605.
+        var bar = new Rect2D(300, 530, 640, 150);
         // The hammer handle is red even on affordable walls. Inspect only the price line.
         var buttonMatches = _detector.FindAllTemplates(selected, button, searchRoi: bar);
         var match = buttonMatches.Count > 1
@@ -1130,6 +1131,16 @@ public sealed class AutoFarmEngine
         if (_activeRaidInitialLoot is null)
         {
             return await WaitForCountersAsync(detection.Screen, ct);
+        }
+
+        // The battle UI can linger after the surrender confirmation. Never tap it twice.
+        if (_raidLootCredited)
+        {
+            var expired = (now - _combatStartedAt).TotalSeconds >=
+                Math.Max(210, _config.Combat.MaxBattleDurationSeconds + 30);
+            if (!expired) await _driver.DelayAsync(CombatPollIntervalSeconds * 1000, ct);
+            return new EngineStepReport(EngineStepOutcome.MonitoringCombat, detection.Screen,
+                expired ? "Battle summary did not appear after surrender." : "Waiting for battle summary.", expired);
         }
 
         var timedOut = (now - _combatStartedAt).TotalSeconds >= _config.Combat.MaxBattleDurationSeconds;
