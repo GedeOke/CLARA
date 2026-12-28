@@ -79,6 +79,7 @@ public sealed class AutoFarmEngine
     private int _currentNextCount;
     private int _consecutiveDeployFailures;
     private int _consecutiveUnknownScreens;
+    private bool _recoveryPending;
     private int _chestChecks;
     private int _chestTaps;
     private bool _awaitVillageRewards;
@@ -196,6 +197,9 @@ public sealed class AutoFarmEngine
             _ =>
                 await HandleUnknownScreenAsync(frame, now, cancellationToken)
         };
+
+        if (report.Outcome is not (EngineStepOutcome.WatchdogRecoveryTriggered or EngineStepOutcome.UnknownScreenWaiting))
+            _recoveryPending = false;
 
         ClaraLog.Info(
             "AutoFarmEngine",
@@ -385,6 +389,8 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> OpenAttackMenuAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
+        if (detection.BattleRewardChecked)
+            ClaraLog.Info("Combat", "CheckedBattleChest");
         await TapInsideAsync(detection.MatchedBounds, ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(500, 850), ct);
         return new EngineStepReport(
@@ -1224,6 +1230,10 @@ public sealed class AutoFarmEngine
             _config.LogsDirectory,
             $"stuck_{now:yyyyMMdd_HHmmss_fff}.png");
         Cv2.ImWrite(snapshotPath, frame);
+        if (_recoveryPending)
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting, GameScreen.Unknown,
+                $"Screen still unknown after recovery. No further input. Capture: {snapshotPath}", true);
+        _recoveryPending = true;
 
         ClaraLog.Warn(
             "Watchdog",

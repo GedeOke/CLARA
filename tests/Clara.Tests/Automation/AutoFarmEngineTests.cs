@@ -156,6 +156,10 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(1, fakeDriver.EscapeCalls);
         Assert.Equal(1, engine.Stats.WatchdogRecoveries);
         Assert.Single(Directory.GetFiles(_logsDir, "stuck_*.png"));
+        Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, (await engine.RunStepAsync()).Outcome);
+        var stopped = await engine.RunStepAsync();
+        Assert.True(stopped.StopRun);
+        Assert.Equal(1, fakeDriver.EscapeCalls);
     }
 
     [Fact]
