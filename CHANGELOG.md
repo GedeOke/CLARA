@@ -4,6 +4,27 @@ All notable changes to CLARA (Clash Loot & Automated Resource Assistant) are doc
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.15.1] - 2026-12-28
+
+### Fixed
+- [Hotfix] Recognize checked Battle chests and alternate village buttons, verify the home HUD and limit repeated watchdog input.
+- [Hotfix] Recover obscured Builder balances only when the second reading matches the known balance or exact debit.
+
+## [1.15.0] - 2026-12-28
+
+### Added
+- [Add] Resume farming after unavailable wall offers and reuse deployment points only after verified troop debits.
+
+- [Add] Capture passive screenshots with `clara capture --background`.
+- [Add] Check the pinned home model, training wheels and dependency advisories before packaging.
+
+### Fixed
+- [Hotfix] Include lower-row wall payments and wait for the summary after sending surrender once.
+
+### Changed
+- [Update] Ship .NET 10.0.16, OpenCvSharp 4.14, ONNX Runtime 1.32 and Spectre.Console 0.57.2. Use row spans for image matching and OCR.
+- [Update] Use PyTorch 2.16 with the Dynamo exporter, ONNX 1.24 and OpenCV for training data.
+
 ## [1.14.1] - 2026-12-28
 
 ### Fixed

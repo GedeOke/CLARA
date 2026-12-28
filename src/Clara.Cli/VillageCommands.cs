@@ -39,7 +39,7 @@ public class PlanSettings : StoreSettings
 
 public class PlanCommand : Command<PlanSettings>
 {
-    public override int Execute(CommandContext context, PlanSettings settings)
+    public override int Execute(CommandContext context, PlanSettings settings, CancellationToken cancellationToken)
     {
         var scenario = Scenario.Parse(File.ReadAllText(settings.ScenarioFile));
         if (settings.Save)
@@ -67,7 +67,7 @@ public class VillageSettings : StoreSettings
 
 public class HistoryCommand : Command<VillageSettings>
 {
-    public override int Execute(CommandContext context, VillageSettings settings)
+    public override int Execute(CommandContext context, VillageSettings settings, CancellationToken cancellationToken)
     {
         using var db = settings.Open();
         return VillageCommands.Print(db.History(settings.Village));
@@ -88,7 +88,7 @@ public class ForecastSettings : StoreSettings
 
 public class ExplainCommand : Command<ForecastSettings>
 {
-    public override int Execute(CommandContext context, ForecastSettings settings)
+    public override int Execute(CommandContext context, ForecastSettings settings, CancellationToken cancellationToken)
     {
         using var db = settings.Open();
         if (settings.ComparisonFile != null)
@@ -106,7 +106,7 @@ public class ForgetSettings : VillageSettings
 
 public class ForgetCommand : Command<ForgetSettings>
 {
-    public override int Execute(CommandContext context, ForgetSettings settings)
+    public override int Execute(CommandContext context, ForgetSettings settings, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(settings.Village) || settings.Confirm != settings.Village)
             throw new InvalidDataException("Repeat the village ID with --confirm.");
@@ -124,7 +124,7 @@ public class ImportSettings : StoreSettings
 
 public class ImportCommand : Command<ImportSettings>
 {
-    public override int Execute(CommandContext context, ImportSettings settings)
+    public override int Execute(CommandContext context, ImportSettings settings, CancellationToken cancellationToken)
     {
         using var db = settings.Open();
         return VillageCommands.Print(db.Import(File.ReadAllText(settings.FileName)));
@@ -139,7 +139,7 @@ public class SnapshotSettings : VillageSettings
 
 public class SnapshotCommand : Command<SnapshotSettings>
 {
-    public override int Execute(CommandContext context, SnapshotSettings settings)
+    public override int Execute(CommandContext context, SnapshotSettings settings, CancellationToken cancellationToken)
     {
         using var db = settings.Open();
         if (settings.Select != null) return VillageCommands.Print(db.Resolve(settings.Village, settings.Select));
@@ -161,7 +161,7 @@ public class InspectSettings : CommandSettings
 
 public class InspectCommand : Command<InspectSettings>
 {
-    public override int Execute(CommandContext context, InspectSettings settings)
+    public override int Execute(CommandContext context, InspectSettings settings, CancellationToken cancellationToken)
     {
         using var image = Cv2.ImRead(settings.Image, ImreadModes.Color);
         if (image.Empty()) throw new InvalidDataException("Unreadable image.");
@@ -217,7 +217,7 @@ public class InspectCommand : Command<InspectSettings>
 
 public class OutcomeCommand : Command<ImportSettings>
 {
-    public override int Execute(CommandContext context, ImportSettings settings)
+    public override int Execute(CommandContext context, ImportSettings settings, CancellationToken cancellationToken)
     {
         var outcome = JsonSerializer.Deserialize<Outcome>(File.ReadAllText(settings.FileName), Scenario.Json)
             ?? throw new InvalidDataException("Missing outcome.");
@@ -229,7 +229,7 @@ public class OutcomeCommand : Command<ImportSettings>
 
 public class EvaluateCommand : Command<VillageSettings>
 {
-    public override int Execute(CommandContext context, VillageSettings settings)
+    public override int Execute(CommandContext context, VillageSettings settings, CancellationToken cancellationToken)
     {
         using var db = settings.Open();
         return VillageCommands.Print(db.Evaluate(settings.Village));

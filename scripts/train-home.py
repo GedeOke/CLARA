@@ -1,6 +1,6 @@
 """Train CLARA's single-scale YOLO head from manually annotated local recordings.
 
-Run from repository root with torch 2.5.1, numpy 1.26.4, onnx 1.17.0 and Pillow 11.2.1.
+Run from repository root with the environment in datasets/home/requirements.txt.
 The local captures stay private. Coordinates are pixel centers and box sizes at 1280x720.
 """
 
@@ -10,7 +10,6 @@ import argparse
 from home_data import LABELS, crop_patch, dataset
 import numpy as np
 import onnx
-from PIL import Image
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -146,7 +145,7 @@ def train():
     net.eval()
     path = args.output
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.onnx.export(net, torch.zeros(1, 3, 1280, 1280), path, opset_version=17)
+    torch.onnx.export(net, torch.zeros(1, 3, 1280, 1280), path, opset_version=18, dynamo=True, external_data=False)
     model = onnx.load(path)
     onnx.helper.set_model_props(
         model, {"clara.labels": json.dumps(LABELS), "clara.format": "home-grid"}

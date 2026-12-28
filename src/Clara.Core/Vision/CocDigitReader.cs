@@ -105,6 +105,19 @@ public sealed class CocDigitReader : IDisposable
             : new("overflow", null, minimum, boxes.Count);
     }
 
+    public long? ReadWallBalance(Mat crop, long? expected)
+    {
+        var primary = Inspect(crop).Value;
+        if (primary.HasValue || expected is null || crop.Width != 170 || crop.Height != 32)
+            return primary;
+
+        // Scenery can show through the empty left end of the Builder bar.
+        // A narrower reading may only corroborate a previously known balance.
+        using var right = new Mat(crop, new Rect(36, 0, 134, 32));
+        var value = Inspect(right).Value;
+        return value == expected ? value : null;
+    }
+
     public long ReadNumber(Mat bgrRoi, bool allowTintedLoot = false)
     {
         var text = ReadTokens(bgrRoi, allowSlash: false, allowTintedLoot, out var boxCount);
@@ -148,12 +161,15 @@ public sealed class CocDigitReader : IDisposable
         // A slash slopes left down the whole glyph. A seven also has a horizontal top stroke.
         if (glyph.Width >= glyph.Height || glyph.Width < 4) return false;
         int first = 0, last = 0;
-        for (int y = 0; y < glyph.Height; y++)
+        var rows = glyph.AsRows<byte>();
+        var height = glyph.Height;
+        for (int y = 0; y < height; y++)
         {
-            using var row = glyph.Row(y);
-            var span = Cv2.BoundingRect(row);
-            if (span.Width == 0 || span.Width * 4 > glyph.Width * 3) return false;
-            int center = span.X + span.Width / 2;
+            var row = rows[y];
+            int left = row.IndexOfAnyExcept((byte)0);
+            int width = row.LastIndexOfAnyExcept((byte)0) - left + 1;
+            if (left < 0 || width * 4 > row.Length * 3) return false;
+            int center = left + width / 2;
             if (y == 0) first = center;
             last = center;
         }
@@ -431,7 +447,8 @@ public sealed class CocDigitReader : IDisposable
         if (strip.Height != GlyphHeight || strip.Width % GlyphWidth != 0) return;
 
         var variants = new List<Mat>();
-        for (var x = 0; x < strip.Width; x += GlyphWidth)
+        var width = strip.Width;
+        for (var x = 0; x < width; x += GlyphWidth)
             variants.Add(new Mat(strip, new Rect(x, 0, GlyphWidth, GlyphHeight)));
         samples[digit] = variants;
     }

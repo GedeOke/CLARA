@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import numpy as np
-from PIL import Image
+import cv2
 
 LABELS = ["wall_row", "upgrade", "collector", "storage", "wall"]
 MANIFEST = Path("datasets/home/annotations.jsonl")
@@ -38,26 +38,27 @@ def dataset(split):
             or path.suffix.lower() != ".png"
         ):
             raise ValueError(f"Expected a local PNG under logs: {path}")
-        if hashlib.sha256(path.read_bytes()).hexdigest() != r["sha256"]:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != r["sha256"]:
             raise ValueError(f"Changed capture: {path}")
-        with Image.open(path) as im:
-            if im.size != (1280, 720):
-                raise ValueError(path)
-            left, top, right, bottom = r["area"]
-            if not (0 <= left < right <= 1280 and 0 <= top < bottom <= 720):
-                raise ValueError(f"Invalid evaluation area: {path}")
-            for k, x, y, w, h in r["boxes"]:
-                if split != "train" and not (left <= x < right and top <= y < bottom):
-                    raise ValueError(f"Out-of-area annotation in {path}")
-                if not (
-                    0 <= k < len(LABELS)
-                    and w > 0
-                    and h > 0
-                    and w / 2 <= x <= 1280 - w / 2
-                    and h / 2 <= y <= 720 - h / 2
-                ):
-                    raise ValueError((path, k, x, y, w, h))
-            yield r, np.asarray(im.convert("RGB"))
+        im = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        if im is None or im.shape != (720, 1280, 3):
+            raise ValueError(path)
+        left, top, right, bottom = r["area"]
+        if not (0 <= left < right <= 1280 and 0 <= top < bottom <= 720):
+            raise ValueError(f"Invalid evaluation area: {path}")
+        for k, x, y, w, h in r["boxes"]:
+            if split != "train" and not (left <= x < right and top <= y < bottom):
+                raise ValueError(f"Out-of-area annotation in {path}")
+            if not (
+                0 <= k < len(LABELS)
+                and w > 0
+                and h > 0
+                and w / 2 <= x <= 1280 - w / 2
+                and h / 2 <= y <= 720 - h / 2
+            ):
+                raise ValueError((path, k, x, y, w, h))
+        yield r, cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
 
 
 def crop_patch(frame, x, y, radius, extent):
@@ -71,7 +72,7 @@ def crop_patch(frame, x, y, radius, extent):
     if sy0 < sy1 and sx0 < sx1:
         patch[sy0 - y0 : sy1 - y0, sx0 - x0 : sx1 - x0] = frame[sy0:sy1, sx0:sx1]
     if radius != extent:
-        patch = np.asarray(Image.fromarray(patch).resize((2 * extent + 1,) * 2))
+        patch = cv2.resize(patch, (2 * extent + 1,) * 2, interpolation=cv2.INTER_CUBIC)
     return patch
 
 

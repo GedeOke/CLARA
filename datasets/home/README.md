@@ -47,7 +47,7 @@ Extract the private archive into an empty folder. Run these commands from its ro
 
 ```powershell
 python -m venv .venv
-.venv/Scripts/python -m pip install torch==2.5.1 numpy==1.26.4 onnx==1.17.0 onnxruntime==1.20.1 Pillow==11.2.1
+.venv/Scripts/python -m pip install --only-binary=:all: --require-hashes -r datasets/home/requirements.txt
 .venv/Scripts/python scripts/test_home_data.py
 .venv/Scripts/python scripts/pack_home.py
 .venv/Scripts/python scripts/train-home.py --output logs/compact.onnx

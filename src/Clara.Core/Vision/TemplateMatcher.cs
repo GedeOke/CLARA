@@ -66,12 +66,14 @@ public static class TemplateMatcher
         Cv2.MatchTemplate(cropped, template, scoreMap, TemplateMatchModes.CCoeffNormed);
 
         var candidates = new List<(double Score, int X, int Y)>();
-        var indexer = scoreMap.GetGenericIndexer<float>();
-        for (var y = 0; y < scoreMap.Rows; y++)
+        var indexer = scoreMap.AsRows<float>();
+        var height = scoreMap.Rows;
+        for (var y = 0; y < height; y++)
         {
-            for (var x = 0; x < scoreMap.Cols; x++)
+            var row = indexer[y];
+            for (var x = 0; x < row.Length; x++)
             {
-                var score = indexer[y, x];
+                var score = row[x];
                 if (score >= threshold)
                 {
                     candidates.Add((score, x, y));

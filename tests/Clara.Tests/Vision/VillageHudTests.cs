@@ -38,6 +38,17 @@ public class VillageHudTests
     }
 
     [Fact]
+    public void BuilderBalanceRejectsUnconfirmedDigitsBehindScenery()
+    {
+        using var crop = Crop("wall-elixir-scenery");
+        using var reader = new CocDigitReader(Path.Combine(Root, "assets/digits"));
+        Assert.Null(reader.Inspect(crop).Value);
+        Assert.Equal(10_000_000L, reader.ReadWallBalance(crop, 10_000_000));
+        Assert.Null(reader.ReadWallBalance(crop, 8_000_000));
+        Assert.Null(reader.ReadWallBalance(crop, null));
+    }
+
+    [Fact]
     public void ReadsRemainingEventTroopOnLiftedCard()
     {
         using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);

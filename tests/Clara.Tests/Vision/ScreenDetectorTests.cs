@@ -20,6 +20,32 @@ public sealed class ScreenDetectorTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("battle_checked", true)]
+    [InlineData("battle_label", false)]
+    public void AlternateBattleButtonRequiresVillageHud(string variant, bool reward)
+    {
+        var path = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/templates"));
+        using var detector = new ScreenDetector(path);
+        using var frame = new Mat(720, 1280, MatType.CV_8UC3, Scalar.Black);
+        void Place(string name, int x, int y)
+        {
+            using var crop = Cv2.ImRead(Path.Combine(path, name + ".png"));
+            Stamp(frame, crop, x, y);
+        }
+        Place(variant, 107, reward ? 622 : 686);
+        Place("home_build", 1184, 620);
+        Place("home_gold", 1241, 59);
+        Place("home_elixir", 1241, 98);
+        Assert.Equal(GameScreen.Unknown, detector.Detect(frame).Screen);
+        Place("home_builder", 1180, 562);
+        var hit = detector.Detect(frame);
+        Assert.Equal(GameScreen.HomeVillage, hit.Screen);
+        Assert.Equal(reward, hit.BattleRewardChecked);
+        Assert.InRange(hit.MatchedBounds.Center.X, 105, 185);
+        Assert.InRange(hit.MatchedBounds.Center.Y, 615, 710);
+    }
+
     [Fact]
     public void VictoryRewardBannerTakesPrecedenceOverReturnHome()
     {

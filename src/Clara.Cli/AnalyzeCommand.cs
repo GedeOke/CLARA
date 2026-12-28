@@ -31,7 +31,7 @@ public sealed class AnalyzeSettings : BaseConfigSettings
 
 public sealed class AnalyzeCommand : Command<AnalyzeSettings>
 {
-    public override int Execute(CommandContext context, AnalyzeSettings settings)
+    public override int Execute(CommandContext context, AnalyzeSettings settings, CancellationToken cancellationToken)
     {
         if (settings.Live == (settings.Input != null) || settings.Limit is < 1 or > 10000 ||
             settings.Interval is < 1 or > 60000 || !File.Exists(settings.Model))

@@ -79,6 +79,7 @@ public sealed class AutoFarmEngine
     private int _currentNextCount;
     private int _consecutiveDeployFailures;
     private int _consecutiveUnknownScreens;
+    private bool _recoveryPending;
     private int _chestChecks;
     private int _chestTaps;
     private bool _awaitVillageRewards;
@@ -196,6 +197,9 @@ public sealed class AutoFarmEngine
             _ =>
                 await HandleUnknownScreenAsync(frame, now, cancellationToken)
         };
+
+        if (report.Outcome is not (EngineStepOutcome.WatchdogRecoveryTriggered or EngineStepOutcome.UnknownScreenWaiting))
+            _recoveryPending = false;
 
         ClaraLog.Info(
             "AutoFarmEngine",
@@ -385,6 +389,8 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> OpenAttackMenuAsync(ScreenDetectionResult detection, CancellationToken ct)
     {
+        if (detection.BattleRewardChecked)
+            ClaraLog.Info("Combat", "CheckedBattleChest");
         await TapInsideAsync(detection.MatchedBounds, ct);
         await _driver.DelayAsync(_humanizer.NextDelayMs(500, 850), ct);
         return new EngineStepReport(
@@ -478,9 +484,13 @@ public sealed class AutoFarmEngine
         return _digitReader.Inspect(crop).Value;
     }
 
-    private (long? Gold, long? Elixir) WallBalances(Mat frame) =>
-        (ReadWallNumber(frame, new Rect2D(745, 56, 170, 32)),
-         ReadWallNumber(frame, new Rect2D(745, 99, 170, 32)));
+    private (long? Gold, long? Elixir) WallBalances(Mat frame, long? expectedGold, long? expectedElixir)
+    {
+        using var gold = CropSafe(frame, new Rect2D(745, 56, 170, 32));
+        using var elixir = CropSafe(frame, new Rect2D(745, 99, 170, 32));
+        return (_digitReader.ReadWallBalance(gold, expectedGold),
+            _digitReader.ReadWallBalance(elixir, expectedElixir));
+    }
 
     private async Task<EngineStepReport> UpgradeSelectedWallAsync(int tappedRowY, CancellationToken ct)
     {
@@ -492,14 +502,14 @@ public sealed class AutoFarmEngine
         var row = visibleRows.OrderBy(c => Math.Abs(c.Bounds.Y - tappedRowY))
             .ThenByDescending(c => c.Confidence).FirstOrDefault();
         if (!row.Found)
-            return StopWall("Missing wall row after selection.");
+            return await FinishWallsAsync("Wall row disappeared before payment.", ct);
 
-        var (g, e) = WallBalances(selected);
+        var (g, e) = WallBalances(selected, Stats.LastVillageResources.Gold, Stats.LastVillageResources.Elixir);
         var quote = ReadWallNumber(selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
         if (g is not long gold || e is not long elixir || quote is not long price || price <= 0)
         {
             _reviews?.Save("wall-quote", selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
-            return StopWall($"Uncertain wall quote or balance G={g} E={e} price={quote}.");
+            return await FinishWallsAsync($"Uncertain wall quote or balance G={g} E={e} price={quote}.", ct);
         }
 
         var config = _config.Economy;
@@ -520,7 +530,8 @@ public sealed class AutoFarmEngine
 
         var payGold = currency == ResourceCurrency.Gold;
         var button = payGold ? ScreenTemplateNames.UpgradeGoldButton : ScreenTemplateNames.UpgradeElixirButton;
-        var bar = new Rect2D(300, 530, 640, 118);
+        // The two-row action bar places the 50px payment template at y=605.
+        var bar = new Rect2D(300, 530, 640, 150);
         // The hammer handle is red even on affordable walls. Inspect only the price line.
         var buttonMatches = _detector.FindAllTemplates(selected, button, searchRoi: bar);
         var match = buttonMatches.Count > 1
@@ -528,7 +539,10 @@ public sealed class AutoFarmEngine
             : buttonMatches.FirstOrDefault();
         if (!match.Found ||
             IsButtonCostUnaffordableRed(selected, new Rect2D(match.Bounds.X - 46, match.Bounds.Y + 2, 59, 13)))
-            return StopWall($"Missing or unaffordable {currency} button.");
+        {
+            _reviews?.Save("wall-payment-unavailable", selected, bar);
+            return await FinishWallsAsync($"Missing or unaffordable {currency} button. No payment sent.", ct);
+        }
 
         await TapInsideAsync(match.Bounds, ct);
         await _driver.DelayAsync(900, ct);
@@ -555,7 +569,7 @@ public sealed class AutoFarmEngine
             using var after = _driver.CaptureFrame();
             var screen = _detector.Detect(after).Screen;
             if (screen != GameScreen.BuilderSuggestionMenu) continue;
-            var balance = WallBalances(after);
+            var balance = WallBalances(after, expectedGold, expectedElixir);
             if (balance.Gold != expectedGold || balance.Elixir != expectedElixir)
             {
                 if (attempt == 2) _reviews?.Save("wall-debit", modal, cost, after);
@@ -1011,7 +1025,8 @@ public sealed class AutoFarmEngine
             if (remaining is not > 0) continue;
 
             // The perimeter can hold fewer unique points than the whole army.
-            // Only start a fresh circuit between cards, never on a failed debit.
+            // Within a card every batch must debit exactly before reusing the perimeter.
+            bool circuitVerified = true;
             if (points.Count - used.Count < remaining.Value) used.Clear();
             await _driver.TapAsync(slot.Center, ct);
             await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
@@ -1027,7 +1042,7 @@ public sealed class AutoFarmEngine
                     await _driver.DelayAsync(_humanizer.NextDelayMs(42, 85), ct);
                 }
                 sent += count;
-                if (remaining == 1 || wave + 1 == waveLimit || used.Count == points.Count) break;
+                if (remaining == 1 || wave + 1 == waveLimit) break;
 
                 await _driver.DelayAsync(_humanizer.NextDelayMs(160, 220), ct);
                 using var feedback = _driver.CaptureFrame();
@@ -1037,7 +1052,10 @@ public sealed class AutoFarmEngine
                 var next = ReadTroopCount(frame, slot);
                 // An unchanged, increasing or impossible reading cannot authorize another batch.
                 if (next is not > 0 || next >= remaining || next < remaining - count) break;
-                if (DeploymentVision.RedWarning(feedback))
+                var warning = DeploymentVision.RedWarning(feedback);
+                circuitVerified &= DeploymentVision.CanRepeatPerimeter(remaining.Value, count, next, warning);
+                if (used.Count == points.Count && !circuitVerified) break;
+                if (warning)
                 {
                     _reviews?.Save("red-zone", feedback, new Rect2D(440,220,490,45));
                     // A partial debit does not identify the failed taps. Retire that
@@ -1125,6 +1143,16 @@ public sealed class AutoFarmEngine
             return await WaitForCountersAsync(detection.Screen, ct);
         }
 
+        // The battle UI can linger after the surrender confirmation. Never tap it twice.
+        if (_raidLootCredited)
+        {
+            var expired = (now - _combatStartedAt).TotalSeconds >=
+                Math.Max(210, _config.Combat.MaxBattleDurationSeconds + 30);
+            if (!expired) await _driver.DelayAsync(CombatPollIntervalSeconds * 1000, ct);
+            return new EngineStepReport(EngineStepOutcome.MonitoringCombat, detection.Screen,
+                expired ? "Battle summary did not appear after surrender." : "Waiting for battle summary.", expired);
+        }
+
         var timedOut = (now - _combatStartedAt).TotalSeconds >= _config.Combat.MaxBattleDurationSeconds;
         var reading = ReadEnemyLoot(frame);
         _missingFinalCounters = reading == null;
@@ -1206,6 +1234,10 @@ public sealed class AutoFarmEngine
             _config.LogsDirectory,
             $"stuck_{now:yyyyMMdd_HHmmss_fff}.png");
         Cv2.ImWrite(snapshotPath, frame);
+        if (_recoveryPending)
+            return new EngineStepReport(EngineStepOutcome.UnknownScreenWaiting, GameScreen.Unknown,
+                $"Screen still unknown after recovery. No further input. Capture: {snapshotPath}", true);
+        _recoveryPending = true;
 
         ClaraLog.Warn(
             "Watchdog",

@@ -94,6 +94,7 @@ public sealed class AutoFarmEngineTests : IDisposable
         fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "20 000", elixir: "10 000", dark: "200"));
         fakeDriver.EnqueueFrame(BuildActiveCombatFrame(gold: "20 000", elixir: "10 000", dark: "200"));
 
+        fakeDriver.EnqueueFrame(BuildActiveCombatFrame("20 000", "10 000", "200"));
         var now = new DateTimeOffset(2026, 12, 14, 10, 0, 0, TimeSpan.Zero);
         using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
         using var digitReader = new CocDigitReader();
@@ -116,6 +117,9 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(EngineStepOutcome.MonitoringCombat, (await engine.RunStepAsync()).Outcome);
         Assert.Equal(EngineStepOutcome.SurrenderedEarlyForEfficiency, (await engine.RunStepAsync()).Outcome);
 
+        var inputs = fakeDriver.Taps.Count;
+        Assert.Equal(EngineStepOutcome.MonitoringCombat, (await engine.RunStepAsync()).Outcome);
+        Assert.Equal(inputs, fakeDriver.Taps.Count);
         Assert.Equal(1, engine.Stats.PopupsRecovered);
         Assert.Equal(1, engine.Stats.WallsUpgraded);
         Assert.Equal(1, engine.Stats.BasesSkipped);
@@ -152,6 +156,10 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Equal(1, fakeDriver.EscapeCalls);
         Assert.Equal(1, engine.Stats.WatchdogRecoveries);
         Assert.Single(Directory.GetFiles(_logsDir, "stuck_*.png"));
+        Assert.Equal(EngineStepOutcome.UnknownScreenWaiting, (await engine.RunStepAsync()).Outcome);
+        var stopped = await engine.RunStepAsync();
+        Assert.True(stopped.StopRun);
+        Assert.Equal(1, fakeDriver.EscapeCalls);
     }
 
     [Fact]
@@ -704,6 +712,19 @@ public sealed class AutoFarmEngineTests : IDisposable
         Assert.Single(driver.Taps, config.Rois.ArmyBarFirstSlot.Contains);
     }
 
+    [Theory]
+    [InlineData(30, 16, 14, false, true)]
+    [InlineData(30, 16, 15, false, false)]
+    [InlineData(30, 16, 14, true, false)]
+    [InlineData(30, 16, 30, false, false)]
+    [InlineData(30, 16, 13, false, false)]
+    [InlineData(16, 16, 0, false, false)]
+    [InlineData(30, 16, null, false, false)]
+    public void ReusePerimeterOnlyAfterExactDebit(int available, int sent, int? remaining, bool warning, bool expected)
+    {
+        Assert.Equal(expected, DeploymentVision.CanRepeatPerimeter(available, sent, remaining, warning));
+    }
+
     [Fact]
     public async Task EachTroopCardGetsItsOwnCountAndOneSelection()
     {
@@ -1188,7 +1209,44 @@ public sealed class AutoFarmEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task UpgradeSelectedWallReadsPriceFromTappedRowIgnoringOutOfBoundsLowerRow()
+    public async Task MissingPaymentButtonClosesDrawerAndResumesWithoutSpending()
+    {
+        var config = CreateTestConfig();
+        var driver = new ScriptedFakeDriver();
+        driver.EnqueueFrame(BuildHomeFrame("9500000", "9500000", "40000", "1/5"));
+        driver.EnqueueFrame(BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 400)));
+
+        var selected = BuildFrame(
+            (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 400),
+            (ScreenTemplateNames.WallUpgradeRow, 1016, 612));
+        StampLabel(selected, new Rect2D(1160, 412, 98, 25), "5000");
+        StampLabel(selected, new Rect2D(745, 56, 170, 32), "9500000");
+        StampLabel(selected, new Rect2D(745, 99, 170, 32), "9500000");
+        driver.EnqueueFrame(selected);
+
+        driver.EnqueueFrame(BuildHomeFrame("9500000", "9500000", "40000", "1/5"));
+        using var detector = new ScreenDetector(_templatesDir, config.TemplateMatchThreshold);
+        using var reader = new CocDigitReader();
+        var engine = new AutoFarmEngine(config, driver, detector, reader,
+            new InputHumanizer(new Random(17)), new SessionScheduler(config.Session, new Random(17)));
+
+        Assert.Equal(EngineStepOutcome.OpeningBuilderMenu, (await engine.RunStepAsync()).Outcome);
+        var step = await engine.RunStepAsync();
+        Assert.Equal(EngineStepOutcome.ClosedBuilderMenu, step.Outcome);
+        Assert.False(step.StopRun);
+        Assert.Equal(3, driver.Taps.Count);
+        Assert.True(config.Rois.BuilderMenuCloseButton.Contains(driver.Taps.Last()));
+        Assert.Equal(0, engine.Stats.WallsUpgraded);
+        Assert.Equal(EngineStepOutcome.OpeningAttackMenu, (await engine.RunStepAsync()).Outcome);
+    }
+
+    [Theory]
+    [InlineData(560)]
+    [InlineData(619)] // 36px test marker ends at y=655, matching the live 50px button at y=605.
+    public async Task UpgradeSelectedWallReadsPriceFromTappedRowIgnoringOutOfBoundsLowerRow(int buttonY)
     {
         var config = CreateTestConfig();
         var driver = new ScriptedFakeDriver();
@@ -1201,7 +1259,7 @@ public sealed class AutoFarmEngineTests : IDisposable
             (ScreenTemplateNames.BuilderMenuHeader, 1036, 56),
             (ScreenTemplateNames.WallUpgradeRow, 1016, 400),
             (ScreenTemplateNames.WallUpgradeRow, 1016, 612),
-            (ScreenTemplateNames.UpgradeGoldButton, 610, 560));
+            (ScreenTemplateNames.UpgradeGoldButton, 610, buttonY));
         StampLabel(selected, new Rect2D(1160, 412, 98, 25), "5000");
         StampLabel(selected, new Rect2D(745, 56, 170, 32), "9500000");
         StampLabel(selected, new Rect2D(745, 99, 170, 32), "9500000");

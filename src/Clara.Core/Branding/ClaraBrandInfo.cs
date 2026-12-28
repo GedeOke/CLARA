@@ -70,12 +70,13 @@ public static class ClaraBrandInfo
         Cv2.Resize(decoded, resized, new Size(width, height), 0, 0, InterpolationFlags.Area);
 
         var grid = new RgbPixel[height, width];
-        var indexer = resized.GetGenericIndexer<Vec3b>();
+        var indexer = resized.AsRows<Vec3b>();
         for (var y = 0; y < height; y++)
         {
+            var row = indexer[y];
             for (var x = 0; x < width; x++)
             {
-                var bgr = indexer[y, x];
+                var bgr = row[x];
                 grid[y, x] = new RgbPixel(bgr.Item2, bgr.Item1, bgr.Item0);
             }
         }

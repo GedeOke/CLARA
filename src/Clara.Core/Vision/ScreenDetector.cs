@@ -80,7 +80,8 @@ public static class ScreenTemplateNames
 public readonly record struct ScreenDetectionResult(
     GameScreen Screen,
     double Confidence,
-    Rect2D MatchedBounds);
+    Rect2D MatchedBounds,
+    bool BattleRewardChecked = false);
 
 public sealed class ScreenDetector : IDisposable
 {
@@ -285,6 +286,23 @@ public sealed class ScreenDetector : IDisposable
             TryFindTemplate(frame, ScreenTemplateNames.ChestRight, out var right, new Rect2D(990, 230, 290, 270)))
             return new ScreenDetectionResult(GameScreen.RewardChest,
                 Math.Min(left.Confidence, right.Confidence), default);
+
+        // The Battle icon rotates during events. A checked chest is a navigation
+        // badge, not a standalone claim button. Require independent village anchors.
+        if (frame.Width == 1280 && frame.Height == 720 &&
+            TryFindTemplate(frame, "home_build.png", out var build, new(1150, 598, 130, 122)) &&
+            TryFindTemplate(frame, "home_builder.png", out var builder, new(1150, 540, 90, 68)) &&
+            TryFindTemplate(frame, "home_gold.png", out var gold, new(1210, 45, 70, 54)) &&
+            TryFindTemplate(frame, "home_elixir.png", out var elixir, new(1210, 90, 70, 55)))
+        {
+            var badge = TryFindTemplate(frame, "battle_checked.png", out var battle, new(88, 605, 120, 88));
+            if (badge || TryFindTemplate(frame, "battle_label.png", out battle, new(88, 675, 120, 45)))
+            {
+                var score = new[] { build, builder, gold, elixir, battle }.Min(m => m.Confidence);
+                ClaraLog.Debug("ScreenDetector", "VillageHud", ("checkedChest", badge), ("conf", score));
+                return new ScreenDetectionResult(GameScreen.HomeVillage, score, battle.Bounds, badge);
+            }
+        }
 
         ClaraLog.Warn(
             "ScreenDetector",
