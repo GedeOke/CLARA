@@ -8,6 +8,7 @@ public class EnemyHudTests
     private static readonly string Root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
 
     [Theory]
+    [InlineData("bg-scout", 977287, true)]
     [InlineData("double-scout", 2997960, true)]
     [InlineData("double-combat", 2527116, true)]
     [InlineData("double-large-gold", 2740222, true)]
