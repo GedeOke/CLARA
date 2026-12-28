@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - [Hotfix] Recognize checked Battle chests and alternate village buttons, verify the home HUD and limit repeated watchdog input.
+- [Hotfix] Recover obscured Builder balances only when the second reading matches the known balance or exact debit.
 
 ## [1.15.0] - 2026-12-28
 

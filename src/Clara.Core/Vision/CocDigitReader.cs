@@ -105,6 +105,19 @@ public sealed class CocDigitReader : IDisposable
             : new("overflow", null, minimum, boxes.Count);
     }
 
+    public long? ReadWallBalance(Mat crop, long? expected)
+    {
+        var primary = Inspect(crop).Value;
+        if (primary.HasValue || expected is null || crop.Width != 170 || crop.Height != 32)
+            return primary;
+
+        // Scenery can show through the empty left end of the Builder bar.
+        // A narrower reading may only corroborate a previously known balance.
+        using var right = new Mat(crop, new Rect(36, 0, 134, 32));
+        var value = Inspect(right).Value;
+        return value == expected ? value : null;
+    }
+
     public long ReadNumber(Mat bgrRoi, bool allowTintedLoot = false)
     {
         var text = ReadTokens(bgrRoi, allowSlash: false, allowTintedLoot, out var boxCount);

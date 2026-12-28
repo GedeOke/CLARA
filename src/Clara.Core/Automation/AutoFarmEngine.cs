@@ -484,9 +484,13 @@ public sealed class AutoFarmEngine
         return _digitReader.Inspect(crop).Value;
     }
 
-    private (long? Gold, long? Elixir) WallBalances(Mat frame) =>
-        (ReadWallNumber(frame, new Rect2D(745, 56, 170, 32)),
-         ReadWallNumber(frame, new Rect2D(745, 99, 170, 32)));
+    private (long? Gold, long? Elixir) WallBalances(Mat frame, long? expectedGold, long? expectedElixir)
+    {
+        using var gold = CropSafe(frame, new Rect2D(745, 56, 170, 32));
+        using var elixir = CropSafe(frame, new Rect2D(745, 99, 170, 32));
+        return (_digitReader.ReadWallBalance(gold, expectedGold),
+            _digitReader.ReadWallBalance(elixir, expectedElixir));
+    }
 
     private async Task<EngineStepReport> UpgradeSelectedWallAsync(int tappedRowY, CancellationToken ct)
     {
@@ -500,7 +504,7 @@ public sealed class AutoFarmEngine
         if (!row.Found)
             return await FinishWallsAsync("Wall row disappeared before payment.", ct);
 
-        var (g, e) = WallBalances(selected);
+        var (g, e) = WallBalances(selected, Stats.LastVillageResources.Gold, Stats.LastVillageResources.Elixir);
         var quote = ReadWallNumber(selected, new Rect2D(1160, row.Bounds.Y + 12, 98, 25));
         if (g is not long gold || e is not long elixir || quote is not long price || price <= 0)
         {
@@ -565,7 +569,7 @@ public sealed class AutoFarmEngine
             using var after = _driver.CaptureFrame();
             var screen = _detector.Detect(after).Screen;
             if (screen != GameScreen.BuilderSuggestionMenu) continue;
-            var balance = WallBalances(after);
+            var balance = WallBalances(after, expectedGold, expectedElixir);
             if (balance.Gold != expectedGold || balance.Elixir != expectedElixir)
             {
                 if (attempt == 2) _reviews?.Save("wall-debit", modal, cost, after);
