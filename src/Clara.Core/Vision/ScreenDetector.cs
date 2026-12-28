@@ -96,6 +96,11 @@ public sealed class ScreenDetector : IDisposable
         ReloadTemplates();
     }
 
+    public bool HammerReady(Mat frame) =>
+        TryFindTemplate(frame, "hammer_hit.png", out _, new Rect2D(540,565,280,100)) &&
+        TryFindTemplate(frame, "hammer_pillar.png", out _, new Rect2D(900,90,150,250)) &&
+        TryFindTemplate(frame, "hammer_pedestal.png", out _, new Rect2D(423,516,180,190));
+
     public void ReloadTemplates()
     {
         ClearTemplates();
@@ -183,6 +188,12 @@ public sealed class ScreenDetector : IDisposable
             return new ScreenDetectionResult(GameScreen.WallUpgradePopup,
                 Math.Min(wall.Confidence,close.Confidence),close.Bounds);
 
+        // A chest replaces Return Home during reward events.
+        if (TryFindTemplate(frame, "event_claim.png", out var reward, new Rect2D(485,545,400,160)) &&
+            TryFindTemplate(frame, "event_spent.png", out var spent, new Rect2D(490,405,380,140)))
+            return new ScreenDetectionResult(GameScreen.BattleEndSummary,
+                Math.Min(reward.Confidence, spent.Confidence), reward.Bounds);
+
         // The village attack button remains visible underneath the Star Bonus dialog.
         if (TryFindTemplate(frame, ScreenTemplateNames.StarBonus, out var title, new Rect2D(390, 110, 580, 150)) &&
             TryFindTemplate(frame, ScreenTemplateNames.StarClaim, out var claim, new Rect2D(530, 480, 300, 180)))
@@ -257,6 +268,14 @@ public sealed class ScreenDetector : IDisposable
             TryFindTemplate(frame, "chest_continue.png", out var next, new Rect2D(520, 550, 310, 150)))
             return new ScreenDetectionResult(GameScreen.ChestResult,
                 Math.Min(table.Confidence, next.Confidence), next.Bounds);
+
+        if (TryFindTemplate(frame, "hammer_result.png", out var room, new Rect2D(990,45,230,220)) &&
+            TryFindTemplate(frame, "hammer_continue.png", out var button, new Rect2D(510,540,360,175)))
+            return new ScreenDetectionResult(GameScreen.ChestResult,
+                Math.Min(room.Confidence, button.Confidence), button.Bounds);
+
+        if (HammerReady(frame))
+            return new ScreenDetectionResult(GameScreen.RewardChest, _threshold, default);
 
         if (TryFindTemplate(frame, "chest_opening.png", out var opening, new Rect2D(305, 410, 300, 250)))
             return new ScreenDetectionResult(GameScreen.RewardChest, opening.Confidence, default);

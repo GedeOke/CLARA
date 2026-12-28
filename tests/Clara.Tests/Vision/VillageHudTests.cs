@@ -9,6 +9,7 @@ public class VillageHudTests
     private static Mat Crop(string name) => Cv2.ImRead(Path.Combine(Root, "tests/Clara.Tests/Vision/Fixtures", name + ".png"));
 
     [Theory]
+    [InlineData("elixir-background", 9369942)]
     [InlineData("elixir-builder", 2381958)]
     [InlineData("gold", 17175366)]
     [InlineData("gold-dec17", 4307845)]
@@ -34,6 +35,17 @@ public class VillageHudTests
         var result = reader.Inspect(crop);
         Assert.Equal(expected, result.Value);
         Assert.Equal(expected.ToString().Length, result.Glyphs);
+    }
+
+    [Fact]
+    public void ReadsRemainingEventTroopOnLiftedCard()
+    {
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        using var crop = Crop("count-bg-six");
+        using var area = new Mat(frame, new Rect(328,618,crop.Width,crop.Height));
+        crop.CopyTo(area);
+        using var reader = new CocDigitReader(Path.Combine(Root, "assets/digits"));
+        Assert.Equal(6,DeploymentVision.Count(frame,new(328,626,70,86),reader));
     }
 
     [Fact]

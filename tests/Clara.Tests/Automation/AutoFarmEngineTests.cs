@@ -732,6 +732,53 @@ public sealed class AutoFarmEngineTests : IDisposable
     }
 
     [Fact]
+    public void ClaimRewardRequiresBattleSummaryEvidence()
+    {
+        var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/templates"));
+        using var detector = new ScreenDetector(dir);
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        void Place(string name, int x, int y)
+        {
+            using var crop = Cv2.ImRead(Path.Combine(dir,$"event_{name}.png"));
+            using var area = new Mat(frame,new Rect(x,y,crop.Width,crop.Height));
+            crop.CopyTo(area);
+        }
+        Place("claim",619,609);
+        Assert.NotEqual(GameScreen.BattleEndSummary,detector.Detect(frame).Screen);
+        Place("spent",620,480);
+        Assert.Equal(GameScreen.BattleEndSummary,detector.Detect(frame).Screen);
+    }
+
+    [Fact]
+    public void HammerChestNeedsIndependentRoomAndActionEvidence()
+    {
+        var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../assets/templates"));
+        using var detector = new ScreenDetector(dir);
+        using var frame = new Mat(720,1280,MatType.CV_8UC3,Scalar.Black);
+        void Place(string name, int x, int y)
+        {
+            using var crop = Cv2.ImRead(Path.Combine(dir,$"hammer_{name}.png"));
+            using var area = new Mat(frame,new Rect(x,y,crop.Width,crop.Height));
+            crop.CopyTo(area);
+        }
+        Place("pillar",945,152);
+        Place("pedestal",470,570);
+        Assert.False(detector.HammerReady(frame));
+        Place("hit",577,593);
+        Assert.True(detector.HammerReady(frame));
+        Assert.Equal(GameScreen.RewardChest,detector.Detect(frame).Screen);
+        Cv2.Rectangle(frame,new Rect(940,150,60,120),Scalar.Black,-1);
+        Assert.False(detector.HammerReady(frame));
+        frame.SetTo(Scalar.Black);
+        Place("continue",615,619);
+        Assert.NotEqual(GameScreen.ChestResult,detector.Detect(frame).Screen);
+        Place("result",1087,55);
+        var result = detector.Detect(frame);
+        Assert.Equal(GameScreen.ChestResult,result.Screen);
+        Assert.Equal(new Point2D(687,643),result.MatchedBounds.Center);
+    }
+
+    [Fact]
     public void SiegeTransitionIsOneUnitOnlyInTheMatchingSlot()
     {
         var cfg = CreateTestConfig();

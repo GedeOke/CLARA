@@ -10,14 +10,19 @@ public static class DeploymentVision
         var count = Count(frame, slot, reader);
         if (count.HasValue) return count;
 
+        return IsSiege(frame, slot, detector) ? 1 : null;
+    }
+
+    public static bool IsSiege(Mat frame, Rect2D slot, ScreenDetector detector)
+    {
         // A siege machine has no multiplier. Never assume an unrecognized card is a singleton.
         foreach (var template in new[] { "siege_card.png", "siege_ready.png", "siege_transition.png" })
         {
             if (detector.TryFindTemplate(frame, template, out var hit,
                     new Rect2D(slot.X - 8, slot.Y - 8, slot.Width + 40, slot.Height)) && hit.Confidence >= 0.92)
-                return 1;
+                return true;
         }
-        return null;
+        return false;
     }
 
     // Selected cards lift by six pixels. The separator before the siege card shifts subsequent slots.

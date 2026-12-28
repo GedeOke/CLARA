@@ -48,9 +48,14 @@ public sealed class BackgroundProgress
 {
     private EngineStepOutcome? _last;
     private int _repeats;
+    private bool _recovered;
 
     public void Check(EngineStepOutcome outcome)
     {
+        if (outcome == EngineStepOutcome.UnknownScreenWaiting) return;
+        if (_recovered && outcome == EngineStepOutcome.WatchdogRecoveryTriggered)
+            throw new InvalidOperationException("Background watchdog could not identify the screen. Input stopped.");
+        _recovered = outcome == EngineStepOutcome.WatchdogRecoveryTriggered;
         if (outcome is not (EngineStepOutcome.OpeningAttackMenu or EngineStepOutcome.StartingMatchmaking
             or EngineStepOutcome.ConfirmingArmyAttack or EngineStepOutcome.OpeningBuilderMenu
             or EngineStepOutcome.ReturnedHome or EngineStepOutcome.SurrenderedEarlyForEfficiency))

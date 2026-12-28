@@ -209,7 +209,7 @@ public sealed class AutoFarmEngine
 
     private async Task<EngineStepReport> HandleRewardChestAsync(Mat frame, CancellationToken ct)
     {
-        var ready = _detector.TryFindTemplate(frame, "chest_tap.png", out _, new Rect2D(500, 75, 360, 190)) &&
+        var ready = _detector.HammerReady(frame) || _detector.TryFindTemplate(frame, "chest_tap.png", out _, new Rect2D(500, 75, 360, 190)) &&
                     _detector.TryFindTemplate(frame, "chest_key.png", out _, new Rect2D(500, 535, 360, 170));
         if (++_chestChecks >= 15 || (ready && _chestTaps >= 5))
             return new EngineStepReport(EngineStepOutcome.WaitingForRewardChest, GameScreen.RewardChest,
@@ -997,6 +997,9 @@ public sealed class AutoFarmEngine
             ? AttackPlanner.Choose(points, _tactical.Scout(frame), _home?.Inspect(frame) ?? [])
             : null;
         ClaraLog.Info("Combat", "AttackPlan", ("flank", _flank ?? _config.Combat.Strategy.ToString()));
+        // An event troop can shift the siege machine and every hero one slot right.
+        if (slotCount < 10 && DeploymentVision.IsSiege(frame, GetArmySlotRect(slotCount), _detector))
+            slotCount++;
         var waveLimit = Math.Clamp(_config.Combat.MaxDeployWaves, 1, 4);
         var batchLimit = Math.Clamp(_config.Combat.DropsPerRound, 1, points.Count);
         var used = new HashSet<Point2D>();
@@ -1007,6 +1010,9 @@ public sealed class AutoFarmEngine
             var remaining = ReadTroopCount(frame, slot);
             if (remaining is not > 0) continue;
 
+            // The perimeter can hold fewer unique points than the whole army.
+            // Only start a fresh circuit between cards, never on a failed debit.
+            if (points.Count - used.Count < remaining.Value) used.Clear();
             await _driver.TapAsync(slot.Center, ct);
             await _driver.DelayAsync(_humanizer.NextDelayMs(90, 170), ct);
             for (var wave = 0; wave < waveLimit; wave++)

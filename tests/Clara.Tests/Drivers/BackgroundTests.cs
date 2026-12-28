@@ -33,6 +33,15 @@ public class BackgroundTests
     }
 
     [Fact]
+    public void WatchdogDoesNotKeepSendingEscape()
+    {
+        var guard = new BackgroundProgress();
+        guard.Check(EngineStepOutcome.WatchdogRecoveryTriggered);
+        guard.Check(EngineStepOutcome.UnknownScreenWaiting);
+        Assert.Throws<InvalidOperationException>(() => guard.Check(EngineStepOutcome.WatchdogRecoveryTriggered));
+    }
+
+    [Fact]
     public void RepeatedUnconfirmedActionsStopWithoutSwitchingDriver()
     {
         var guard = new BackgroundProgress();
